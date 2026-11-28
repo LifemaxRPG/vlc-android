@@ -21,6 +21,10 @@ android {
         resources.excludes.add("META-INF/versions/9/OSGI-INF/MANIFEST.MF")
     }
 
+    buildFeatures {
+        resValues = true
+    }
+
     dataBinding {
         enabled = true
     }
@@ -28,7 +32,7 @@ android {
     flavorDimensions "abi"
 
     defaultConfig {
-        applicationId (System.getenv('SUPER_VIDEO_TEST') == '1' ? 'org.lifemax.supervideo' : rootProject.ext.appId)
+        applicationId rootProject.ext.appId
         if (System.getenv('SUPER_VIDEO_TEST') == '1') {
             resValue 'string', 'app_name', 'Super Video'
         }

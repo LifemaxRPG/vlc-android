@@ -43,6 +43,8 @@ jobs:
           # Debug builds resolve the prebuilt LibVLC artifact instead.
           mkdir -p libvlcjni/libvlc
       - name: Compile Kotlin before signing
+        env:
+          SUPER_VIDEO_TEST: ${{ github.ref_name == 'feature/jellyplay-local-library' && '1' || '0' }}
         run: gradle :application:vlc-android:compileDebugKotlin --stacktrace --no-daemon
       - name: Verify persistent signing secrets
         if: github.ref_name != 'feature/jellyplay-local-library'
@@ -78,7 +80,9 @@ jobs:
         if: github.ref_name == 'feature/jellyplay-local-library'
         env:
           SUPER_VIDEO_TEST: '1'
+          VLC_CI_VERSION_CODE: ${{ github.run_number }}
         run: |
+          export VLC_CI_VERSION_CODE=$((3070200 + VLC_CI_VERSION_CODE))
           gradle :application:app:assembleDebug --stacktrace --no-daemon
           apk=$(find application/app/build/outputs/apk/debug -name '*.apk' -print -quit)
           test -n "$apk"
