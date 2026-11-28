@@ -3,6 +3,13 @@ package org.videolan.vlc.gui.video
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.Gravity
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.text.Editable
 import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
@@ -24,7 +31,12 @@ internal class LocalLibraryBrowser(
     private val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar)
     private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(18,18,22)) }
     private val heading = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val list = ListView(context).apply { dividerHeight = 1 }
+    private val list = ListView(dialog.context).apply { divider = null; dividerHeight = 0; setPadding(dp(12), 0, dp(12), dp(12)); clipToPadding = false }
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
+    private fun surface(color: Int, radius: Int = 12) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun label(value: String, size: Float, color: Int = Color.WHITE) = TextView(dialog.context).apply {
+        text = value; textSize = size; setTextColor(color); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+    }
     private var back: (() -> Unit)? = null
 
     fun show() {
@@ -44,11 +56,60 @@ internal class LocalLibraryBrowser(
     private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null) {
         back = previous
         heading.removeAllViews()
-        heading.addView(Button(context).apply { text = if (previous == null) "Close library" else "Back"; setOnClickListener { if (previous == null) dialog.dismiss() else previous() } })
-        heading.addView(TextView(context).apply { text = title; textSize = 28f; setTextColor(Color.WHITE); setPadding(24,24,24,24) })
-        list.adapter = ArrayAdapter(dialog.context, android.R.layout.simple_list_item_1, labels)
-        list.setOnItemClickListener { _, _, position, _ -> select(position) }
-        list.setOnItemLongClickListener { _, _, position, _ -> if (options != null) { options(position); true } else false }
+        val toolbar = LinearLayout(dialog.context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            addView(Button(dialog.context).apply {
+                text = if (previous == null) "Close" else "Back"
+                setOnClickListener { if (previous == null) dialog.dismiss() else previous() }
+            })
+            addView(label("  VLC LIBRARY", 14f, Color.rgb(255,156,64)))
+        }
+        heading.addView(toolbar)
+        heading.addView(label(title, 30f).apply {
+            setTypeface(null, Typeface.BOLD); setPadding(dp(20), dp(12), dp(20), dp(12))
+        })
+        val visible = labels.indices.toMutableList()
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = visible.size
+            override fun getItem(position: Int) = labels[visible[position]]
+            override fun getItemId(position: Int) = visible[position].toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val outer = LinearLayout(dialog.context).apply { setPadding(0, dp(4), 0, dp(4)) }
+                val card = LinearLayout(dialog.context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = surface(Color.rgb(35,35,43))
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                }
+                val symbol = if (options != null) "▶" else "›"
+                card.addView(label(symbol, 24f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(48), dp(52)))
+                card.addView(label(getItem(position), 17f).apply { setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (options != null) card.addView(label("⋮", 24f).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "Playback options"
+                    setOnClickListener { options.invoke(visible[position]) }
+                }, LinearLayout.LayoutParams(dp(40), dp(48)))
+                outer.addView(card, LinearLayout.LayoutParams(-1, -2))
+                return outer
+            }
+        }
+        list.adapter = adapter
+        list.setOnItemClickListener { _, _, position, _ -> select(visible[position]) }
+        list.setOnItemLongClickListener { _, _, position, _ -> if (options != null) { options(visible[position]); true } else false }
+        if (labels.size > 5) heading.addView(EditText(dialog.context).apply {
+            hint = "Search this page"; setSingleLine(true); textSize = 16f
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    visible.clear()
+                    visible.addAll(labels.indices.filter { labels[it].contains(s?.toString().orEmpty(), ignoreCase = true) })
+                    adapter.notifyDataSetChanged()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        })
+        if (labels.isEmpty()) heading.addView(label("No videos found", 16f, Color.LTGRAY))
     }
 
     private fun home() {
