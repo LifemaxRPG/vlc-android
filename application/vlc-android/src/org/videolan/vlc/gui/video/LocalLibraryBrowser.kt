@@ -52,6 +52,10 @@ internal class LocalLibraryBrowser(
 
     private var back: (() -> Unit)? = null
 
+    val isShowing: Boolean get() = dialog.isShowing
+
+    fun dismiss() { dialog.dismiss() }
+
     fun show() {
         root.addView(heading)
         root.addView(rails)
@@ -77,10 +81,10 @@ internal class LocalLibraryBrowser(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
             addView(Button(dialog.context).apply {
-                text = if (previous == null) "Close" else "Back"
+                text = if (previous == null) "Classic VLC" else "Back"
                 setOnClickListener { if (previous == null) dialog.dismiss() else previous() }
             })
-            addView(label("  VLC LIBRARY", 14f, Color.rgb(255,156,64)))
+            addView(label("  SUPER VIDEO", 14f, Color.rgb(255,156,64)))
         }
         heading.addView(toolbar)
         heading.addView(label(title, 30f).apply {

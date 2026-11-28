@@ -82,6 +82,7 @@ import org.videolan.tools.retrieveParent
 import org.videolan.vlc.PlaybackService
 import org.videolan.vlc.R
 import org.videolan.vlc.databinding.VideoGridBinding
+import org.videolan.vlc.gui.MainActivity
 import org.videolan.vlc.gui.SecondaryActivity
 import org.videolan.vlc.gui.browser.MediaBrowserFragment
 import org.videolan.vlc.gui.dialogs.AddToGroupDialog
@@ -253,7 +254,11 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
 
     override fun onPrepareOptionsMenu(menu: Menu) {
         super.onPrepareOptionsMenu(menu)
-        if (menu.findItem(LOCAL_LIBRARY_MENU_ID) == null) menu.add(Menu.NONE, LOCAL_LIBRARY_MENU_ID, Menu.NONE, "TV shows & movies")
+        if (menu.findItem(LOCAL_LIBRARY_MENU_ID) == null) {
+            menu.add(Menu.NONE, LOCAL_LIBRARY_MENU_ID, Menu.NONE, "TV shows & movies").apply {
+                if ((activity as? MainActivity)?.isSuperVideo == true) setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            }
+        }
         menu.findItem(R.id.ml_menu_last_playlist).isVisible = settings.contains(KEY_MEDIA_LAST_PLAYLIST)
         menu.findItem(R.id.rename_group).isVisible = viewModel.group != null
         menu.findItem(R.id.ungroup).isVisible = viewModel.group != null
@@ -300,16 +305,27 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
         return true
     }
 
+    private var localLibraryOpening = false
+    private var localLibrary: LocalLibraryBrowser? = null
+
     private fun openLocalLibrary() {
         val host = activity ?: return
+        if (localLibraryOpening || localLibrary?.isShowing == true) return
+        localLibraryOpening = true
         viewLifecycleOwner.lifecycleScope.launch {
+            try {
+            waitForML()
             val videos = withContext(Dispatchers.IO) {
                 Medialibrary.getInstance().getVideos(Medialibrary.SORT_ALPHA, false, false, false).filterNotNull()
             }
-            if (!isAdded || host.isFinishing) return@launch
-            LocalLibraryBrowser(host, videos) { media, fromStart, audio ->
+            if (!isAdded || !isResumed || host.isFinishing || host.isDestroyed) return@launch
+            localLibrary = LocalLibraryBrowser(host, videos) { media, fromStart, audio ->
                 viewModel.playVideo(host, media, 0, fromStart = fromStart, forceAudio = audio)
-            }.show()
+            }.also { it.show() }
+            (host as? MainActivity)?.superVideoHomeOpened = true
+            } finally {
+                localLibraryOpening = false
+            }
         }
     }
 
@@ -404,6 +420,8 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
     override fun onResume() {
         super.onResume()
         updateEmptyView()
+        val host = activity as? MainActivity ?: return
+        if (host.isSuperVideo && !host.superVideoHomeOpened && parentFragment is VideoBrowserFragment && Permissions.canReadVideos(host)) openLocalLibrary()
     }
 
     override fun onStart() {
@@ -426,6 +444,12 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
         outState.putParcelable(KEY_FOLDER, viewModel.folder)
         outState.putParcelable(KEY_GROUP, viewModel.group)
         outState.putSerializable(KEY_GROUPING, viewModel.groupingType)
+    }
+
+    override fun onDestroyView() {
+        localLibrary?.dismiss()
+        localLibrary = null
+        super.onDestroyView()
     }
 
     override fun onDestroy() {

@@ -100,6 +100,9 @@ class MainActivity : ContentActivity(),
 {
     private lateinit var backPressedCallback: OnBackPressedCallback
     var refreshing: Boolean = false
+    internal val isSuperVideo: Boolean
+        get() = packageName == "org.lifemax.supervideo" || packageName == "org.lifemax.supervideo.debug"
+    internal var superVideoHomeOpened = false
     private lateinit var mediaLibrary: Medialibrary
     private var scanNeeded = false
     private lateinit var toolbarIcon: ImageView
@@ -112,6 +115,7 @@ class MainActivity : ContentActivity(),
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        superVideoHomeOpened = savedInstanceState?.getBoolean("super_video_home_opened") ?: false
         Util.checkCpuCompatibility(this)
         /*** Start initializing the UI  */
         setContentView(R.layout.main)
@@ -260,6 +264,7 @@ class MainActivity : ContentActivity(),
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("super_video_home_opened", superVideoHomeOpened)
         val current = currentFragment
         supportFragmentManager.putFragment(outState, "current_fragment", current!!)
         outState.putInt(EXTRA_TARGET, currentFragmentId)
