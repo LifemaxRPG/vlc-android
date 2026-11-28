@@ -22,11 +22,24 @@ internal class LocalLibraryBrowser(
     private val play: (MediaWrapper, Boolean, Boolean) -> Unit
 ) {
     private data class Entry(val media: MediaWrapper, val episode: LocalEpisodeCatalog.Episode?)
-    private val entries = videos.map { media ->
+    private val cameraName = Regex(
+        """^(?:(?:VID|VIDEO|MOV|IMG|PXL|DSC|MVI)[_-]?(?:\d{4,}|\d{8}[_-]\d{6}).*|\d{8}[_-]\d{6}.*|(?:screen[ _-]?(?:record(?:ing|er)?|capture)|recorded[ _-]video)[ _-]*\d.*)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val allEntries = videos.distinctBy { it.uri.toString() }.map { media ->
         val parts = media.uri.path.orEmpty().split('/').filter { it.isNotBlank() }
         Entry(media, LocalEpisodeCatalog.parse(parts.lastOrNull() ?: media.title,
             parts.getOrNull(parts.size - 2).orEmpty(), parts.getOrNull(parts.size - 3).orEmpty()))
     }
+    private fun isEntertainment(entry: Entry): Boolean {
+        val media = entry.media
+        val filename = media.uri.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: media.title
+        val stem = filename.substringBeforeLast('.', filename)
+        if (cameraName.matches(stem)) return false
+        return entry.episode != null || media.length > 600_000L
+    }
+    private val entries = allEntries.filter(::isEntertainment)
+    private val excludedEntries = allEntries.filterNot(::isEntertainment)
     private val shows = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
     private val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar)
     private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(12,13,18)) }
@@ -386,6 +399,14 @@ internal class LocalLibraryBrowser(
             { dialog.dismiss(); play(group[it].media, false, false) }, { actions(group[it].media) },
             posters = true, media = group.map { it.media })
         navigation(true)
+        if (excludedEntries.isNotEmpty()) heading.addView(pill("Other local videos (${excludedEntries.size})", false) { excluded() })
+    }
+
+    private fun excluded() {
+        val group = excludedEntries.sortedBy { it.media.title.lowercase(Locale.ROOT) }
+        screen("Other local videos", ::other, group.map { it.media.title },
+            { dialog.dismiss(); play(group[it].media, false, false) }, { actions(group[it].media) },
+            media = group.map { it.media })
     }
 
     private fun actions(media: MediaWrapper) {
