@@ -50,7 +50,11 @@ internal class LocalLibraryBrowser(
             else -> isEntertainment(entry)
         }
     }
-    private val entries get() = allEntries.filter(::isIncluded)
+    private val entries get() = allEntries.filter(::isIncluded).map { entry ->
+        if (libraryPreferences.getString("kind:" + entry.media.uri.toString(), null) == "movie")
+            entry.copy(episode = null)
+        else entry
+    }
     private val excludedEntries get() = allEntries.filterNot(::isIncluded)
     private val shows get() = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
 
@@ -554,9 +558,34 @@ internal class LocalLibraryBrowser(
             media = group.map { it.media })
     }
 
+    private fun classify(media: MediaWrapper) {
+        val entry = allEntries.firstOrNull { it.media.uri == media.uri } ?: return
+        val key = "kind:" + media.uri.toString()
+        val choices = mutableListOf("Automatic classification", "Movie", "Other local video")
+        if (entry.episode != null) choices.add("TV episode (detected series)")
+        AlertDialog.Builder(context).setTitle("Classify video")
+            .setItems(choices.toTypedArray()) { _, index ->
+                val editor = libraryPreferences.edit()
+                if (index == 1) editor.putString(key, "movie") else editor.remove(key)
+                editor.apply()
+                if (index == 0) {
+                    val uri = media.uri.toString()
+                    included = included - uri
+                    excluded = excluded - uri
+                    libraryPreferences.edit().putStringSet("included_uris", included)
+                        .putStringSet("excluded_uris", excluded).apply()
+                } else saveSelection(mapOf(media.uri.toString() to (index != 2)))
+                if (index == 2) excluded() else if (index == 1) other() else home()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
     private fun actions(media: MediaWrapper) {
         AlertDialog.Builder(context).setTitle(media.title)
-            .setItems(arrayOf("Play", "Play from start", "Play as audio", "Play from start as audio")) { _, index ->
+            .setItems(arrayOf("Play", "Play from start", "Play as audio", "Play from start as audio", "Classify video")) { _, index ->
+                if (index == 4) {
+                    classify(media)
+                    return@setItems
+                }
                 dialog.dismiss()
                 play(media, index == 1 || index == 3, index == 2 || index == 3)
             }.setNegativeButton("Cancel", null).show()
