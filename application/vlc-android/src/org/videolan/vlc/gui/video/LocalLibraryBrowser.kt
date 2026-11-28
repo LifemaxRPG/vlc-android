@@ -31,18 +31,20 @@ internal class LocalLibraryBrowser(
     private val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar)
     private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(18,18,22)) }
     private val heading = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val list = ListView(dialog.context).apply { divider = null; dividerHeight = 0; setPadding(dp(12), 0, dp(12), dp(12)); clipToPadding = false }
+    private val list = GridView(dialog.context).apply { horizontalSpacing = dp(10); verticalSpacing = dp(8); stretchMode = GridView.STRETCH_COLUMN_WIDTH; setPadding(dp(12), 0, dp(12), dp(12)); clipToPadding = false }
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
     private fun surface(color: Int, radius: Int = 12) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
     private fun label(value: String, size: Float, color: Int = Color.WHITE) = TextView(dialog.context).apply {
         text = value; textSize = size; setTextColor(color); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
     }
+    private val artworkLoader = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var back: (() -> Unit)? = null
 
     fun show() {
         root.addView(heading)
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(root)
+        dialog.setOnDismissListener { artworkLoader.shutdownNow() }
         dialog.setOnKeyListener { _, key, event ->
             if (key == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP && back != null) {
                 back?.invoke(); true
@@ -53,8 +55,9 @@ internal class LocalLibraryBrowser(
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
-    private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null) {
+    private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null, posters: Boolean = false, media: List<MediaWrapper> = emptyList()) {
         back = previous
+        list.numColumns = if (posters) 2 else 1
         heading.removeAllViews()
         val toolbar = LinearLayout(dialog.context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -77,13 +80,48 @@ internal class LocalLibraryBrowser(
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val outer = LinearLayout(dialog.context).apply { setPadding(0, dp(4), 0, dp(4)) }
                 val card = LinearLayout(dialog.context).apply {
+                    orientation = if (posters) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     background = surface(Color.rgb(35,35,43))
                     setPadding(dp(14), dp(14), dp(14), dp(14))
                 }
-                val symbol = if (options != null) "▶" else "›"
-                card.addView(label(symbol, 24f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(48), dp(52)))
-                card.addView(label(getItem(position), 17f).apply { setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, -2, 1f))
+                val itemIndex = visible[position]
+                val item = media.getOrNull(itemIndex)
+                val art = FrameLayout(dialog.context).apply {
+                    background = surface(Color.rgb(49,49,62))
+                    clipToOutline = true
+                }
+                val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                art.addView(image, FrameLayout.LayoutParams(-1, -1))
+                val fallback = label(if (options != null) "▶" else "TV", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }
+                art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
+                card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(180)) else LinearLayout.LayoutParams(dp(112), dp(68)))
+                item?.artworkMrl?.takeIf { it.isNotBlank() }?.let { artwork ->
+                    val uri = android.net.Uri.parse(artwork)
+                    if (uri.scheme == null || uri.scheme == "file") {
+                        val file = if (uri.scheme == null) artwork else uri.path
+                        if (file != null && !artworkLoader.isShutdown) artworkLoader.execute {
+                            val bitmap = runCatching {
+                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                android.graphics.BitmapFactory.decodeFile(file, bounds)
+                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
+                                    val opts = android.graphics.BitmapFactory.Options()
+                                    while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 640)
+                                        opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
+                                    android.graphics.BitmapFactory.decodeFile(file, opts)
+                                }
+                            }.getOrNull()
+                            if (bitmap != null) image.post {
+                                if (dialog.isShowing) { image.setImageBitmap(bitmap); fallback.visibility = View.GONE }
+                            }
+                        }
+                    }
+                }
+                val titleView = label(getItem(position), 17f).apply {
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                }
+                card.addView(titleView, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
                 if (options != null) card.addView(label("⋮", 24f).apply {
                     gravity = Gravity.CENTER
                     contentDescription = "Playback options"
@@ -119,7 +157,7 @@ internal class LocalLibraryBrowser(
             "${group.first().episode!!.show}  ·  ${group.map { it.episode!!.season }.distinct().size} seasons"
         } + "Other videos", { position ->
             if (position == keys.size) other() else seasons(keys[position])
-        })
+        }, posters = true, media = keys.map { shows.getValue(it).first().media })
     }
 
     private fun seasons(key: String) {
@@ -135,7 +173,7 @@ internal class LocalLibraryBrowser(
         val group = shows.getValue(key).filter { it.episode!!.season == season }.sortedBy { it.episode!!.episode }
         screen("${group.first().episode!!.show} — Season $season", { seasons(key) },
             group.map { "${it.episode!!.episode}. ${it.episode.title}" },
-            { actions(group[it].media) }, { actions(group[it].media) })
+            { actions(group[it].media) }, { actions(group[it].media) }, media = group.map { it.media })
     }
 
     private fun other() {
