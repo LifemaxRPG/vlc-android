@@ -46,7 +46,7 @@ internal class LocalLibraryBrowser(
         heading.removeAllViews()
         heading.addView(Button(context).apply { text = if (previous == null) "Close library" else "Back"; setOnClickListener { if (previous == null) dialog.dismiss() else previous() } })
         heading.addView(TextView(context).apply { text = title; textSize = 28f; setTextColor(Color.WHITE); setPadding(24,24,24,24) })
-        list.adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1, labels)
+        list.adapter = ArrayAdapter(dialog.context, android.R.layout.simple_list_item_1, labels)
         list.setOnItemClickListener { _, _, position, _ -> select(position) }
         list.setOnItemLongClickListener { _, _, position, _ -> if (options != null) { options(position); true } else false }
     }
@@ -56,9 +56,9 @@ internal class LocalLibraryBrowser(
         screen("Your library", null, keys.map { key ->
             val group = shows.getValue(key)
             "${group.first().episode!!.show}  ·  ${group.map { it.episode!!.season }.distinct().size} seasons"
-        } + "Other videos") { position ->
+        } + "Other videos", { position ->
             if (position == keys.size) other() else seasons(keys[position])
-        }
+        })
     }
 
     private fun seasons(key: String) {
