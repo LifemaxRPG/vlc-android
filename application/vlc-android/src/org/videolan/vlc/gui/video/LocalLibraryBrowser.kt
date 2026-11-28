@@ -39,6 +39,17 @@ internal class LocalLibraryBrowser(
         text = value; textSize = size; setTextColor(color); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
     }
     private val artworkLoader = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun pill(textValue: String, selected: Boolean, action: () -> Unit): TextView =
+        label(textValue, 14f, if (selected) Color.rgb(12,13,18) else Color.WHITE).apply {
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            background = surface(if (selected) Color.rgb(255,156,64) else Color.rgb(29,31,40), 24)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener { action() }
+            isFocusable = true
+            isSelected = selected
+        }
+
     private var back: (() -> Unit)? = null
 
     fun show() {
@@ -149,7 +160,7 @@ internal class LocalLibraryBrowser(
                 override fun afterTextChanged(s: Editable?) {}
             })
         })
-        if (labels.isEmpty()) heading.addView(label("No videos found", 16f, Color.LTGRAY))
+        if (labels.isEmpty()) heading.addView(label("No videos found in this section", 16f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(24), dp(16), dp(24)) })
     }
 
     private val artworkCache = object : android.util.LruCache<String, android.graphics.Bitmap>(16 * 1024 * 1024) {
@@ -215,7 +226,7 @@ internal class LocalLibraryBrowser(
             if (bitmap != null && !Thread.currentThread().isInterrupted) {
                 artworkCache.put(key, bitmap)
                 image.post {
-                    if (dialog.isShowing && image.isAttachedToWindow) display(bitmap)
+                    if (dialog.isShowing && image.isAttachedToWindow) { image.alpha = 0f; display(bitmap); image.animate().alpha(1f).setDuration(180).start() }
                 }
             }
         }
@@ -239,7 +250,7 @@ internal class LocalLibraryBrowser(
                 setPadding(dp(16), dp(8), dp(16), dp(12))
                 addView(label(title, 24f).apply { setTypeface(null, Typeface.BOLD) })
                 addView(label(subtitle, 13f, Color.LTGRAY))
-                addView(Button(dialog.context).apply { text = "Play"; setOnClickListener { onPlay() } })
+                addView(pill("▶  Play", true, onPlay), LinearLayout.LayoutParams(dp(120), dp(44)))
             }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
     }
@@ -317,13 +328,11 @@ internal class LocalLibraryBrowser(
 
     private fun navigation(videosSelected: Boolean) {
         heading.addView(LinearLayout(dialog.context).apply {
-            setPadding(dp(12), 0, dp(12), dp(8))
-            addView(Button(dialog.context).apply {
-                text = "TV shows"; isEnabled = videosSelected; setOnClickListener { home() }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(Button(dialog.context).apply {
-                text = "Movies & videos"; isEnabled = !videosSelected; setOnClickListener { other() }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            setPadding(dp(16), dp(4), dp(16), dp(10))
+            addView(pill("TV shows", !videosSelected) { if (videosSelected) home() },
+                LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+            addView(pill("Movies & videos", videosSelected) { if (!videosSelected) other() },
+                LinearLayout.LayoutParams(0, dp(44), 1f))
         }, 2)
     }
 
@@ -346,7 +355,7 @@ internal class LocalLibraryBrowser(
             setPadding(dp(20), 0, dp(20), dp(8))
         }
         heading.addView(summary, 2)
-        heading.addView(hero(group.first().media, show, "Season $season") {
+        if (context.resources.configuration.screenHeightDp >= 600) heading.addView(hero(group.first().media, show, "Season $season") {
             dialog.dismiss(); play(group.first().media, false, false)
         }, 3, LinearLayout.LayoutParams(-1, dp(156)).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         val selector = Spinner(dialog.context).apply {
@@ -362,7 +371,7 @@ internal class LocalLibraryBrowser(
                 }
             }
         }
-        heading.addView(selector, 4, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        heading.addView(selector, if (context.resources.configuration.screenHeightDp >= 600) 4 else 3, LinearLayout.LayoutParams(-1, dp(48)).apply {
             setMargins(dp(16), 0, dp(16), dp(8))
         })
     }
