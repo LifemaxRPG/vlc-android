@@ -29,7 +29,8 @@ internal class LocalLibraryBrowser(
     }
     private val shows = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
     private val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar)
-    private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(18,18,22)) }
+    private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(12,13,18)) }
+    private val rails = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val heading = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val list = GridView(dialog.context).apply { horizontalSpacing = dp(10); verticalSpacing = dp(8); stretchMode = GridView.STRETCH_COLUMN_WIDTH; setPadding(dp(12), 0, dp(12), dp(12)); clipToPadding = false }
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
@@ -42,6 +43,7 @@ internal class LocalLibraryBrowser(
 
     fun show() {
         root.addView(heading)
+        root.addView(rails)
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(root)
         dialog.setOnDismissListener { artworkLoader.shutdownNow(); artworkCache.evictAll() }
@@ -57,8 +59,9 @@ internal class LocalLibraryBrowser(
 
     private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null, posters: Boolean = false, media: List<MediaWrapper> = emptyList()) {
         back = previous
-        list.numColumns = if (posters) 2 else 1
+        list.numColumns = if (posters) (context.resources.configuration.screenWidthDp / 155).coerceIn(2, 6) else 1
         heading.removeAllViews()
+        rails.removeAllViews()
         val toolbar = LinearLayout(dialog.context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -82,8 +85,8 @@ internal class LocalLibraryBrowser(
                 val card = LinearLayout(dialog.context).apply {
                     orientation = if (posters) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = surface(Color.rgb(35,35,43))
-                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    background = surface(Color.rgb(22,24,32))
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
                 }
                 val itemIndex = visible[position]
                 val item = media.getOrNull(itemIndex)
@@ -103,9 +106,9 @@ internal class LocalLibraryBrowser(
                         contentDescription = "Playback progress ${progress / 10}%"
                     }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
                 }
-                card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(180)) else LinearLayout.LayoutParams(dp(112), dp(68)))
+                card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(210)) else LinearLayout.LayoutParams(dp(112), dp(68)))
                 loadArtwork(item, image, fallback, series = posters && options == null)
-                val titleView = label(getItem(position), 17f).apply {
+                val titleView = label(getItem(position), 15f).apply {
                     setTypeface(null, Typeface.BOLD)
                     setPadding(dp(8), dp(8), dp(8), dp(8))
                 }
@@ -131,8 +134,10 @@ internal class LocalLibraryBrowser(
         list.adapter = adapter
         list.setOnItemClickListener { _, _, position, _ -> select(visible[position]) }
         list.setOnItemLongClickListener { _, _, position, _ -> if (options != null) { options(visible[position]); true } else false }
-        if (labels.size > 5) heading.addView(EditText(dialog.context).apply {
-            hint = "Search this page"; setSingleLine(true); textSize = 16f
+        if (labels.isNotEmpty()) heading.addView(EditText(dialog.context).apply {
+            hint = "Search library"; setSingleLine(true); textSize = 16f
+            setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
+            background = surface(Color.rgb(29,31,40), 24)
             setPadding(dp(20), dp(8), dp(20), dp(8))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -267,9 +272,45 @@ internal class LocalLibraryBrowser(
             seasons(keys[position])
         }, posters = true, media = keys.map { shows.getValue(it).first().media })
         navigation(false)
-        val resumable = entries.count { unfinished(it.media) }
-        if (resumable > 0) heading.addView(Button(dialog.context).apply {
-            text = "Continue watching · $resumable"
+        val resumable = entries.filter { unfinished(it.media) }.take(12)
+        if (resumable.isNotEmpty() && context.resources.configuration.screenHeightDp >= 600) {
+            rails.addView(label("Continue watching", 20f).apply {
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(16), dp(6), dp(16), dp(6))
+                setOnClickListener { continueWatching() }
+            })
+            rails.addView(HorizontalScrollView(dialog.context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(LinearLayout(dialog.context).apply {
+                    setPadding(dp(12), 0, dp(12), dp(8))
+                    resumable.forEach { entry ->
+                        addView(LinearLayout(dialog.context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(4), 0, dp(4), 0)
+                            val art = FrameLayout(dialog.context).apply {
+                                background = surface(Color.rgb(49,49,62))
+                                clipToOutline = true
+                            }
+                            val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                            val fallback = label("▶", 24f).apply { gravity = Gravity.CENTER }
+                            art.addView(image, FrameLayout.LayoutParams(-1, -1))
+                            art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
+                            art.addView(ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
+                                max = 1000
+                                progress = this@LocalLibraryBrowser.progress(entry.media)
+                                progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
+                            }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
+                            loadArtwork(entry.media, image, fallback)
+                            addView(art, LinearLayout.LayoutParams(-1, dp(88)))
+                            addView(label(entry.episode?.show ?: entry.media.title, 13f))
+                            setOnClickListener { dialog.dismiss(); play(entry.media, false, false) }
+                            setOnLongClickListener { actions(entry.media); true }
+                        }, LinearLayout.LayoutParams(dp(164), -2))
+                    }
+                })
+            })
+        } else if (resumable.isNotEmpty()) heading.addView(Button(dialog.context).apply {
+            text = "Continue watching"
             setOnClickListener { continueWatching() }
         }, 3)
     }
