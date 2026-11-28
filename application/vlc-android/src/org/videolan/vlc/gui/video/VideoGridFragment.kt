@@ -162,6 +162,8 @@ import org.videolan.vlc.viewmodels.mobile.VideoGroupingType
 import org.videolan.vlc.viewmodels.mobile.VideosViewModel
 import org.videolan.vlc.viewmodels.mobile.getViewModel
 
+private const val LOCAL_LIBRARY_MENU_ID = 0x564c4301
+
 private const val TAG = "VLC/VideoListFragment"
 
 class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshLayout.OnRefreshListener, CtxActionReceiver {
@@ -251,6 +253,7 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
 
     override fun onPrepareOptionsMenu(menu: Menu) {
         super.onPrepareOptionsMenu(menu)
+        if (menu.findItem(LOCAL_LIBRARY_MENU_ID) == null) menu.add(Menu.NONE, LOCAL_LIBRARY_MENU_ID, Menu.NONE, "TV shows & movies")
         menu.findItem(R.id.ml_menu_last_playlist).isVisible = settings.contains(KEY_MEDIA_LAST_PLAYLIST)
         menu.findItem(R.id.rename_group).isVisible = viewModel.group != null
         menu.findItem(R.id.ungroup).isVisible = viewModel.group != null
@@ -261,6 +264,7 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            LOCAL_LIBRARY_MENU_ID -> { openLocalLibrary(); return true }
             R.id.ml_menu_last_playlist -> {
                 MediaUtils.loadlastPlaylist(activity, PLAYLIST_TYPE_VIDEO)
             }
@@ -294,6 +298,19 @@ class VideoGridFragment : MediaBrowserFragment<VideosViewModel>(), SwipeRefreshL
             else -> return super.onOptionsItemSelected(item)
         }
         return true
+    }
+
+    private fun openLocalLibrary() {
+        val host = activity ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val videos = withContext(Dispatchers.IO) {
+                Medialibrary.getInstance().getVideos(Medialibrary.SORT_ALPHA, false, false, false).filterNotNull()
+            }
+            if (!isAdded || host.isFinishing) return@launch
+            LocalLibraryBrowser(host, videos) { media, fromStart, audio ->
+                viewModel.playVideo(host, media, 0, fromStart = fromStart, forceAudio = audio)
+            }.show()
+        }
     }
 
     override fun sortBy(sort: Int) {
