@@ -28,7 +28,10 @@ android {
     flavorDimensions "abi"
 
     defaultConfig {
-        applicationId rootProject.ext.appId
+        applicationId (System.getenv('SUPER_VIDEO_TEST') == '1' ? 'org.lifemax.supervideo' : rootProject.ext.appId)
+        if (System.getenv('SUPER_VIDEO_TEST') == '1') {
+            resValue 'string', 'app_name', 'Super Video'
+        }
         versionCode (System.getenv('VLC_CI_VERSION_CODE') ? Integer.parseInt(System.getenv('VLC_CI_VERSION_CODE')) : rootProject.ext.versionCode)
         versionName rootProject.ext.versionName
         vectorDrawables.useSupportLibrary = true
@@ -155,7 +158,7 @@ android {
             }
 
             output.versionCodeOverride = 10000000 + defaultConfig.versionCode + versionCode
-            def outputName = "VLC-Android-"
+            def outputName = System.getenv("SUPER_VIDEO_TEST") == "1" ? "Super-Video-" : "VLC-Android-"
             outputName += variant.versionName.replace(" ", "-")
             if (variant.buildType.name == "debug") outputName += "-debug"
             outputName += "-" + abiName + ".apk"
