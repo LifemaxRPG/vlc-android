@@ -419,12 +419,40 @@ internal class LocalLibraryBrowser(
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val index = visible[position]
                 val entry = group[index]
-                return CheckBox(dialog.context).apply {
-                    text = entry.media.title + "\n" + entry.media.uri.path.orEmpty().substringBeforeLast('/')
-                    setTextColor(Color.WHITE)
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    isChecked = selected[index]
-                    setOnCheckedChangeListener { _, checked -> selected[index] = checked; updateCount() }
+                return LinearLayout(dialog.context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    val art = FrameLayout(dialog.context).apply {
+                        background = surface(Color.rgb(49,49,62))
+                        clipToOutline = true
+                    }
+                    val image = ImageView(dialog.context).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    val fallback = label("▶", 20f, Color.LTGRAY).apply {
+                        gravity = Gravity.CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    art.addView(image, FrameLayout.LayoutParams(-1, -1))
+                    art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
+                    addView(art, LinearLayout.LayoutParams(dp(88), dp(56)))
+                    val check = CheckBox(dialog.context).apply {
+                        text = entry.media.title + "\n" + entry.media.uri.path.orEmpty().substringBeforeLast('/')
+                        setTextColor(Color.WHITE)
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                        isChecked = selected[index]
+                        setOnCheckedChangeListener { _, checked -> selected[index] = checked; updateCount() }
+                    }
+                    addView(check, LinearLayout.LayoutParams(0, -2, 1f))
+                    art.setOnClickListener { check.isChecked = !check.isChecked }
+                    image.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                        override fun onViewAttachedToWindow(v: View) {
+                            v.removeOnAttachStateChangeListener(this)
+                            loadArtwork(entry.media, image, fallback)
+                        }
+                        override fun onViewDetachedFromWindow(v: View) {}
+                    })
                 }
             }
         }
