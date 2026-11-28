@@ -44,7 +44,7 @@ internal class LocalLibraryBrowser(
         root.addView(heading)
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(root)
-        dialog.setOnDismissListener { artworkLoader.shutdownNow() }
+        dialog.setOnDismissListener { artworkLoader.shutdownNow(); artworkCache.evictAll() }
         dialog.setOnKeyListener { _, key, event ->
             if (key == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP && back != null) {
                 back?.invoke(); true
@@ -138,28 +138,61 @@ internal class LocalLibraryBrowser(
         if (labels.isEmpty()) heading.addView(label("No videos found", 16f, Color.LTGRAY))
     }
 
+    private val artworkCache = object : android.util.LruCache<String, android.graphics.Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
+    }
+
     private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View) {
-    item?.artworkMrl?.takeIf { it.isNotBlank() }?.let { artwork ->
-        val uri = android.net.Uri.parse(artwork)
-        if (uri.scheme == null || uri.scheme == "file") {
-            val file = if (uri.scheme == null) artwork else uri.path
-            if (file != null && !artworkLoader.isShutdown) artworkLoader.execute {
-                val bitmap = runCatching {
+        if (item == null || artworkLoader.isShutdown) return
+        val key = item.uri.toString()
+        fun display(bitmap: android.graphics.Bitmap) {
+            image.setImageBitmap(bitmap)
+            fallback.visibility = View.GONE
+        }
+        artworkCache.get(key)?.let { display(it); return }
+        artworkLoader.execute {
+            if (Thread.currentThread().isInterrupted) return@execute
+            val bitmap = artworkCache.get(key) ?: runCatching {
+                val videoUri = item.uri
+                val artwork = item.artworkMrl?.takeIf { it.isNotBlank() }
+                val local = artwork?.let {
+                    val uri = android.net.Uri.parse(it)
+                    when (uri.scheme) {
+                        null -> it
+                        "file" -> uri.path
+                        else -> null
+                    }
+                }
+                val cached = local?.let { file ->
                     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeFile(file, bounds)
                     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
-                        val opts = android.graphics.BitmapFactory.Options()
-                        while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 640)
-                            opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
+                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 1 }
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize > 640)
+                            opts.inSampleSize *= 2
                         android.graphics.BitmapFactory.decodeFile(file, opts)
                     }
-                }.getOrNull()
-                if (bitmap != null) image.post {
-                    if (dialog.isShowing) { image.setImageBitmap(bitmap); fallback.visibility = View.GONE }
+                }
+                cached ?: if (videoUri.scheme in listOf("file", "content")) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, videoUri)
+                        val timestamp = (item.length.coerceAtLeast(0L) / 3).coerceAtMost(Long.MAX_VALUE / 1000) * 1000
+                        if (android.os.Build.VERSION.SDK_INT >= 27)
+                            retriever.getScaledFrameAtTime(timestamp, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360)
+                        else null
+                    } finally {
+                        retriever.release()
+                    }
+                } else null
+            }.getOrNull()
+            if (bitmap != null && !Thread.currentThread().isInterrupted) {
+                artworkCache.put(key, bitmap)
+                image.post {
+                    if (dialog.isShowing && image.isAttachedToWindow) display(bitmap)
                 }
             }
         }
-    }
     }
 
     private fun hero(item: MediaWrapper, title: String, subtitle: String, onPlay: () -> Unit): View {
