@@ -42,6 +42,8 @@ jobs:
           # Upstream does not commit the generated libvlcjni/libvlc project.
           # Debug builds resolve the prebuilt LibVLC artifact instead.
           mkdir -p libvlcjni/libvlc
+      - name: Compile Kotlin before signing
+        run: gradle :application:vlc-android:compileDebugKotlin --stacktrace --no-daemon
       - name: Verify persistent signing secrets
         env:
           VLC_KEYSTORE_B64: ${{ secrets.VLC_KEYSTORE_B64 }}
