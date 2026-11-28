@@ -95,6 +95,14 @@ internal class LocalLibraryBrowser(
                 art.addView(image, FrameLayout.LayoutParams(-1, -1))
                 val fallback = label(if (options != null) "▶" else "TV", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }
                 art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
+                if (item != null && options != null && unfinished(item)) {
+                    art.addView(ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 1000
+                        progress = this@LocalLibraryBrowser.progress(item)
+                        progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
+                        contentDescription = "Playback progress ${progress / 10}%"
+                    }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
+                }
                 card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(180)) else LinearLayout.LayoutParams(dp(112), dp(68)))
                 loadArtwork(item, image, fallback)
                 val titleView = label(getItem(position), 17f).apply {
@@ -177,6 +185,25 @@ internal class LocalLibraryBrowser(
         }
     }
 
+    private fun progress(media: MediaWrapper): Int {
+        val duration = media.length
+        if (duration <= 0L) return 0
+        return ((media.time.coerceIn(0L, duration).toDouble() / duration) * 1000).toInt()
+    }
+
+    private fun unfinished(media: MediaWrapper): Boolean =
+        media.time >= 30_000L && progress(media) in 1..949
+
+    private fun continueWatching() {
+        val group = entries.filter { unfinished(it.media) }
+            .sortedBy { it.media.title.lowercase(Locale.ROOT) }
+        screen("Continue watching", ::home, group.map {
+            val episode = it.episode
+            if (episode == null) it.media.title else "${episode.show} · S${episode.season} E${episode.episode} · ${episode.title}"
+        }, { dialog.dismiss(); play(group[it].media, false, false) },
+            { actions(group[it].media) }, media = group.map { it.media })
+    }
+
     private fun home() {
         val keys = shows.keys.sorted()
         screen("Your library", null, keys.map { key ->
@@ -186,6 +213,11 @@ internal class LocalLibraryBrowser(
             seasons(keys[position])
         }, posters = true, media = keys.map { shows.getValue(it).first().media })
         navigation(false)
+        val resumable = entries.count { unfinished(it.media) }
+        if (resumable > 0) heading.addView(Button(dialog.context).apply {
+            text = "Continue watching · $resumable"
+            setOnClickListener { continueWatching() }
+        }, 3)
     }
 
     private fun navigation(videosSelected: Boolean) {
