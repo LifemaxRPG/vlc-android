@@ -392,6 +392,14 @@ internal class LocalLibraryBrowser(
             setSingleLine(true)
         }
         panel.addView(search)
+        val folderPaths = group.map { it.media.uri.path.orEmpty().substringBeforeLast('/', "") }
+            .distinct().sortedWith(compareBy<String> { it.lowercase(Locale.ROOT) }.thenBy { it })
+        val folderPicker = Spinner(dialog.context).apply {
+            adapter = ArrayAdapter(dialog.context, android.R.layout.simple_spinner_dropdown_item,
+                listOf("All folders") + folderPaths.map { it.ifBlank { "Unknown folder" } })
+            contentDescription = "Filter media by folder"
+        }
+        panel.addView(folderPicker, LinearLayout.LayoutParams(-1, dp(48)))
         val count = TextView(dialog.context)
         panel.addView(count)
         val controls = LinearLayout(dialog.context)
@@ -403,7 +411,7 @@ internal class LocalLibraryBrowser(
         val picker = ListView(dialog.context)
         panel.addView(picker, LinearLayout.LayoutParams(-1, 0, 1f))
         val visible = group.indices.toMutableList()
-        fun updateCount() { count.text = "${selected.count { it }} of ${group.size} selected" }
+        fun updateCount() { count.text = "${selected.count { it }} of ${group.size} selected · ${visible.size} shown" }
         val adapter = object : BaseAdapter() {
             override fun getCount() = visible.size
             override fun getItem(position: Int) = group[visible[position]]
@@ -423,19 +431,33 @@ internal class LocalLibraryBrowser(
         picker.adapter = adapter
         selectAll.setOnClickListener { visible.forEach { selected[it] = true }; adapter.notifyDataSetChanged(); updateCount() }
         clearAll.setOnClickListener { visible.forEach { selected[it] = false }; adapter.notifyDataSetChanged(); updateCount() }
+        fun filterMedia() {
+            val query = search.text.toString().trim()
+            val folder = folderPaths.getOrNull(folderPicker.selectedItemPosition - 1)
+            visible.clear()
+            visible.addAll(group.indices.filter {
+                val media = group[it].media
+                val path = media.uri.path.orEmpty()
+                (folder == null || path.substringBeforeLast('/', "") == folder) &&
+                    (media.title.contains(query, true) || path.contains(query, true))
+            })
+            adapter.notifyDataSetChanged()
+            selectAll.isEnabled = visible.isNotEmpty()
+            clearAll.isEnabled = visible.isNotEmpty()
+            updateCount()
+        }
+        folderPicker.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) { filterMedia() }
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                filterMedia()
+            }
+        }
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val query = s?.toString().orEmpty()
-                visible.clear()
-                visible.addAll(group.indices.filter {
-                    group[it].media.title.contains(query, true) || group[it].media.uri.path.orEmpty().contains(query, true)
-                })
-                adapter.notifyDataSetChanged()
-            }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { filterMedia() }
             override fun afterTextChanged(s: Editable?) {}
         })
-        updateCount()
+        filterMedia()
         val pickerDialog = AlertDialog.Builder(dialog.context).setTitle("Manage library media")
             .setView(panel).setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
