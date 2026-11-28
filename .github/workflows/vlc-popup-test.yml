@@ -6,6 +6,7 @@ on:
     branches:
       - feature/audio-to-popup-test
       - feature/play-from-start-as-audio
+      - feature/jellyplay-local-library
 
 permissions:
   contents: read
