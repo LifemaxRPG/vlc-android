@@ -96,27 +96,7 @@ internal class LocalLibraryBrowser(
                 val fallback = label(if (options != null) "▶" else "TV", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }
                 art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
                 card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(180)) else LinearLayout.LayoutParams(dp(112), dp(68)))
-                item?.artworkMrl?.takeIf { it.isNotBlank() }?.let { artwork ->
-                    val uri = android.net.Uri.parse(artwork)
-                    if (uri.scheme == null || uri.scheme == "file") {
-                        val file = if (uri.scheme == null) artwork else uri.path
-                        if (file != null && !artworkLoader.isShutdown) artworkLoader.execute {
-                            val bitmap = runCatching {
-                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                android.graphics.BitmapFactory.decodeFile(file, bounds)
-                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
-                                    val opts = android.graphics.BitmapFactory.Options()
-                                    while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 640)
-                                        opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
-                                    android.graphics.BitmapFactory.decodeFile(file, opts)
-                                }
-                            }.getOrNull()
-                            if (bitmap != null) image.post {
-                                if (dialog.isShowing) { image.setImageBitmap(bitmap); fallback.visibility = View.GONE }
-                            }
-                        }
-                    }
-                }
+                loadArtwork(item, image, fallback)
                 val titleView = label(getItem(position), 17f).apply {
                     setTypeface(null, Typeface.BOLD)
                     setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -150,14 +130,74 @@ internal class LocalLibraryBrowser(
         if (labels.isEmpty()) heading.addView(label("No videos found", 16f, Color.LTGRAY))
     }
 
+    private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View) {
+    item?.artworkMrl?.takeIf { it.isNotBlank() }?.let { artwork ->
+        val uri = android.net.Uri.parse(artwork)
+        if (uri.scheme == null || uri.scheme == "file") {
+            val file = if (uri.scheme == null) artwork else uri.path
+            if (file != null && !artworkLoader.isShutdown) artworkLoader.execute {
+                val bitmap = runCatching {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(file, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
+                        val opts = android.graphics.BitmapFactory.Options()
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 640)
+                            opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
+                        android.graphics.BitmapFactory.decodeFile(file, opts)
+                    }
+                }.getOrNull()
+                if (bitmap != null) image.post {
+                    if (dialog.isShowing) { image.setImageBitmap(bitmap); fallback.visibility = View.GONE }
+                }
+            }
+        }
+    }
+    }
+
+    private fun hero(item: MediaWrapper, title: String, subtitle: String, onPlay: () -> Unit): View {
+        return FrameLayout(dialog.context).apply {
+            background = surface(Color.rgb(49,49,62))
+            clipToOutline = true
+            val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            addView(image, FrameLayout.LayoutParams(-1, -1))
+            val fallback = label("TV", 32f, Color.LTGRAY).apply { gravity = Gravity.CENTER }
+            addView(fallback, FrameLayout.LayoutParams(-1, -1))
+            loadArtwork(item, image, fallback)
+            addView(View(dialog.context).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(Color.TRANSPARENT, Color.rgb(18,18,22)))
+            }, FrameLayout.LayoutParams(-1, -1))
+            addView(LinearLayout(dialog.context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(12))
+                addView(label(title, 24f).apply { setTypeface(null, Typeface.BOLD) })
+                addView(label(subtitle, 13f, Color.LTGRAY))
+                addView(Button(dialog.context).apply { text = "Play"; setOnClickListener { onPlay() } })
+            }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+    }
+
     private fun home() {
         val keys = shows.keys.sorted()
         screen("Your library", null, keys.map { key ->
             val group = shows.getValue(key)
             "${group.first().episode!!.show}  ·  ${group.map { it.episode!!.season }.distinct().size} seasons"
-        } + "Other videos", { position ->
-            if (position == keys.size) other() else seasons(keys[position])
+        }, { position ->
+            seasons(keys[position])
         }, posters = true, media = keys.map { shows.getValue(it).first().media })
+        navigation(false)
+    }
+
+    private fun navigation(videosSelected: Boolean) {
+        heading.addView(LinearLayout(dialog.context).apply {
+            setPadding(dp(12), 0, dp(12), dp(8))
+            addView(Button(dialog.context).apply {
+                text = "TV shows"; isEnabled = videosSelected; setOnClickListener { home() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(Button(dialog.context).apply {
+                text = "Movies & videos"; isEnabled = !videosSelected; setOnClickListener { other() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }, 2)
     }
 
     private fun seasons(key: String) {
@@ -179,6 +219,9 @@ internal class LocalLibraryBrowser(
             setPadding(dp(20), 0, dp(20), dp(8))
         }
         heading.addView(summary, 2)
+        heading.addView(hero(group.first().media, show, "Season $season") {
+            dialog.dismiss(); play(group.first().media, false, false)
+        }, 3, LinearLayout.LayoutParams(-1, dp(156)).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         val selector = Spinner(dialog.context).apply {
             adapter = ArrayAdapter(dialog.context, android.R.layout.simple_spinner_dropdown_item,
                 numbers.map { "Season $it" })
@@ -192,14 +235,17 @@ internal class LocalLibraryBrowser(
                 }
             }
         }
-        heading.addView(selector, 3, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        heading.addView(selector, 4, LinearLayout.LayoutParams(-1, dp(48)).apply {
             setMargins(dp(16), 0, dp(16), dp(8))
         })
     }
 
     private fun other() {
         val group = entries.filter { it.episode == null }.sortedBy { it.media.title.lowercase(Locale.ROOT) }
-        screen("Other videos", ::home, group.map { it.media.title }, { actions(group[it].media) }, { actions(group[it].media) })
+        screen("Movies & videos", null, group.map { it.media.title },
+            { dialog.dismiss(); play(group[it].media, false, false) }, { actions(group[it].media) },
+            posters = true, media = group.map { it.media })
+        navigation(true)
     }
 
     private fun actions(media: MediaWrapper) {
