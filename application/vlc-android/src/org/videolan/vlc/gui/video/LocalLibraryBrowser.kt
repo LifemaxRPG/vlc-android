@@ -125,7 +125,7 @@ internal class LocalLibraryBrowser(
                 if (options != null) card.addView(label("⋮", 24f).apply {
                     gravity = Gravity.CENTER
                     contentDescription = "Playback options"
-                    setOnClickListener { options.invoke(visible[position]) }
+                    setOnClickListener { options.invoke(itemIndex) }
                 }, LinearLayout.LayoutParams(dp(40), dp(48)))
                 outer.addView(card, LinearLayout.LayoutParams(-1, -2))
                 return outer
@@ -161,19 +161,40 @@ internal class LocalLibraryBrowser(
     }
 
     private fun seasons(key: String) {
-        val group = shows.getValue(key)
-        val seasons = group.groupBy { it.episode!!.season }.toSortedMap()
-        val numbers = seasons.keys.toList()
-        screen(group.first().episode!!.show, ::home, numbers.map { "Season $it  ·  ${seasons.getValue(it).size} episodes" }, { position ->
-            episodes(key, numbers[position])
-        })
+        val season = shows.getValue(key).map { it.episode!!.season }.minOrNull() ?: return
+        episodes(key, season)
     }
 
     private fun episodes(key: String, season: Int) {
-        val group = shows.getValue(key).filter { it.episode!!.season == season }.sortedBy { it.episode!!.episode }
-        screen("${group.first().episode!!.show} — Season $season", { seasons(key) },
-            group.map { "${it.episode!!.episode}. ${it.episode.title}" },
-            { actions(group[it].media) }, { actions(group[it].media) }, media = group.map { it.media })
+        val series = shows.getValue(key)
+        val numbers = series.map { it.episode!!.season }.distinct().sorted()
+        val group = series.filter { it.episode!!.season == season }.sortedBy { it.episode!!.episode }
+        if (group.isEmpty()) return
+        val show = group.first().episode!!.show
+        screen(show, ::home,
+            group.map { "E${it.episode!!.episode}. ${it.episode.title}" },
+            { dialog.dismiss(); play(group[it].media, false, false) },
+            { actions(group[it].media) }, media = group.map { it.media })
+        val summary = label("${numbers.size} seasons  •  ${series.size} episodes", 14f, Color.LTGRAY).apply {
+            setPadding(dp(20), 0, dp(20), dp(8))
+        }
+        heading.addView(summary, 2)
+        val selector = Spinner(dialog.context).apply {
+            adapter = ArrayAdapter(dialog.context, android.R.layout.simple_spinner_dropdown_item,
+                numbers.map { "Season $it" })
+            setSelection(numbers.indexOf(season))
+            contentDescription = "Select season"
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val selected = numbers.getOrNull(position) ?: return
+                    if (selected != season && this@apply.parent != null) episodes(key, selected)
+                }
+            }
+        }
+        heading.addView(selector, 3, LinearLayout.LayoutParams(-1, dp(48)).apply {
+            setMargins(dp(16), 0, dp(16), dp(8))
+        })
     }
 
     private fun other() {
