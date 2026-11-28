@@ -104,12 +104,21 @@ internal class LocalLibraryBrowser(
                     }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
                 }
                 card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(180)) else LinearLayout.LayoutParams(dp(112), dp(68)))
-                loadArtwork(item, image, fallback)
+                loadArtwork(item, image, fallback, series = posters && options == null)
                 val titleView = label(getItem(position), 17f).apply {
                     setTypeface(null, Typeface.BOLD)
                     setPadding(dp(8), dp(8), dp(8), dp(8))
                 }
-                card.addView(titleView, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
+                val details = LinearLayout(dialog.context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(titleView)
+                    if (item != null && options != null && item.length > 0) {
+                        val minutes = item.length / 60_000
+                        val duration = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
+                        addView(label(duration, 12f, Color.LTGRAY).apply { setPadding(dp(8), 0, dp(8), dp(6)) })
+                    }
+                }
+                card.addView(details, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
                 if (options != null) card.addView(label("⋮", 24f).apply {
                     gravity = Gravity.CENTER
                     contentDescription = "Playback options"
@@ -142,9 +151,21 @@ internal class LocalLibraryBrowser(
         override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
     }
 
-    private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View) {
+    // Conventional local media-server sidecars; never send library names to a remote service.
+    private fun sidecar(item: MediaWrapper, series: Boolean): String? {
+        if (item.uri.scheme != "file") return null
+        val file = item.uri.path?.let { java.io.File(it) } ?: return null
+        val parent = file.parentFile ?: return null
+        val folders = if (series) listOfNotNull(parent, parent.parentFile) else listOf(parent)
+        val names = if (series) listOf("poster.jpg", "poster.png", "folder.jpg", "folder.png")
+            else listOf(file.nameWithoutExtension + ".jpg", file.nameWithoutExtension + ".png")
+        return folders.asSequence().flatMap { folder -> names.asSequence().map { java.io.File(folder, it) } }
+            .firstOrNull { it.isFile && it.canRead() }?.absolutePath
+    }
+
+    private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View, series: Boolean = false) {
         if (item == null || artworkLoader.isShutdown) return
-        val key = item.uri.toString()
+        val key = item.uri.toString() + if (series) "#series" else "#video"
         fun display(bitmap: android.graphics.Bitmap) {
             image.setImageBitmap(bitmap)
             fallback.visibility = View.GONE
@@ -163,7 +184,7 @@ internal class LocalLibraryBrowser(
                         else -> null
                     }
                 }
-                val cached = local?.let { file ->
+                val cached = (sidecar(item, series) ?: local)?.let { file ->
                     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeFile(file, bounds)
                     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
