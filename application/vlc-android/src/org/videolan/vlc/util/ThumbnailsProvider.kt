@@ -4,9 +4,9 @@ package org.videolan.vlc.util
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
-import android.media.ThumbnailUtils
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.MediaStore
+import android.os.Build
 import android.util.Log
 import androidx.annotation.WorkerThread
 import kotlinx.coroutines.Dispatchers
@@ -57,15 +57,15 @@ object ThumbnailsProvider {
             readCoverBitmap(Uri.decode(item.artworkMrl), width)
     }
 
-    fun isMediaVideo(item: MediaWrapper) = item.type == MediaWrapper.TYPE_VIDEO && item.artworkMrl.isNullOrEmpty()
+    fun isMediaVideo(item: MediaWrapper) = item.type == MediaWrapper.TYPE_VIDEO && (item.artworkMrl.isNullOrEmpty() || item.uri.scheme.isSchemeFile())
 
     private fun getMediaThumbnailPath(isMedia: Boolean, item: MediaLibraryItem): String? {
         if (isMedia && isMediaVideo(item as MediaWrapper)) {
-            if (item.id == 0L) return item.uri.toString()
+            if (item.id == 0L) return "scene-v2:${item.uri}"
             if (appDir == null) appDir = AppContextProvider.appContext.getExternalFilesDir(null)
             val hasCache = appDir != null && appDir!!.exists()
             if (hasCache && cacheDir == null) cacheDir = appDir!!.absolutePath + MEDIALIB_FOLDER_NAME
-            return if (hasCache) StringBuilder(cacheDir!!).append('/').append(item.id).append(".jpg").toString() else null
+            return if (hasCache) StringBuilder(cacheDir!!).append('/').append(item.id).append(".scene-v2.jpg").toString() else null
         }
         return item.artworkMrl
     }
@@ -74,38 +74,89 @@ object ThumbnailsProvider {
 
     @WorkerThread
     fun getVideoThumbnail(media: MediaWrapper, width: Int): Bitmap? {
+        if (!media.uri.scheme.isSchemeFile()) {
+            if (media.id != 0L && !media.isThumbnailGenerated) media.requestThumbnail(width, 0.4f)
+            return readCoverBitmap(Uri.decode(media.artworkMrl), width)
+        }
         val filePath = media.uri.path ?: return null
-        if (appDir == null) appDir = AppContextProvider.appContext.getExternalFilesDir(null)
-        val hasCache = appDir?.exists() == true
-        val thumbPath = getMediaThumbnailPath(true, media) ?: return null
-        val cacheBM = if (hasCache) BitmapCache.getBitmapFromMemCache(getMediaCacheKey(true, media, width.toString())) else null
-        if (cacheBM != null) return cacheBM
-        if (hasCache && File(thumbPath).exists()) return readCoverBitmap(thumbPath, width)
-        if (media.isThumbnailGenerated) return null
-        var bitmap = synchronized(lock) {
-            if (media.uri.scheme.isSchemeFile()) ThumbnailUtils.createVideoThumbnail(filePath, MediaStore.Video.Thumbnails.MINI_KIND) else null
-        }
-        bitmap?.let { bmp ->
-            bmp.config?.let { config ->
-                val emptyBitmap = Bitmap.createBitmap(bmp.width, bmp.height, config)
-                if (bmp.sameAs(emptyBitmap)) { // myBitmap is empty/blank3
-                    bitmap = null
+        val key = getMediaCacheKey(true, media, width.toString())
+        return synchronized(lock) {
+            BitmapCache.getBitmapFromMemCache(key)?.let { return@synchronized it }
+            val thumbPath = getMediaThumbnailPath(true, media)
+            val disk = if (media.id > 0 && thumbPath != null) File(thumbPath) else null
+            if (disk?.isFile == true) {
+                readCoverBitmap(disk.absolutePath, width)?.let {
+                    BitmapCache.addBitmapToMemCache(key, it)
+                    return@synchronized it
                 }
             }
-        }
-        if (bitmap != null) {
-            BitmapCache.addBitmapToMemCache(getMediaCacheKey(true, media, width.toString()), bitmap)
-            if (hasCache) {
-                media.setThumbnail(thumbPath)
-                if (media.id > 0) {
-                    BitmapUtil.saveOnDisk(bitmap!!, thumbPath)
-                    media.artworkURL = thumbPath
+            val bitmap = extractScene(filePath, width) ?: return@synchronized null
+            BitmapCache.addBitmapToMemCache(key, bitmap)
+            if (disk != null) {
+                try {
+                    disk.parentFile?.mkdirs()
+                    BitmapUtil.saveOnDisk(bitmap, disk.absolutePath)
+                    if (disk.isFile && disk.length() > 0) {
+                        media.setThumbnail(disk.absolutePath)
+                        media.artworkURL = disk.absolutePath
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to cache scene thumbnail", e)
                 }
             }
-        } else if (media.id != 0L) {
-            media.requestThumbnail(width, 0.4f)
+            bitmap
         }
-        return bitmap
+    }
+
+    private fun extractScene(path: String, width: Int): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(path)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                ?.takeIf { it > 0 } ?: return null
+            val targetWidth = width.coerceIn(160, 640)
+            val sourceWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 16
+            val sourceHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 9
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val rotated = rotation == 90 || rotation == 270
+            val aspect = if (rotated) sourceWidth.toDouble() / sourceHeight.coerceAtLeast(1) else sourceHeight.toDouble() / sourceWidth.coerceAtLeast(1)
+            val targetHeight = (targetWidth * aspect).toInt().coerceIn(1, 640)
+            for (fraction in doubleArrayOf(0.35, 0.55, 0.70, 0.20)) {
+                val timestamp = (duration * fraction * 1000).toLong()
+                val frame = try {
+                    if (Build.VERSION.SDK_INT >= 27)
+                        retriever.getScaledFrameAtTime(timestamp, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetWidth, targetHeight)
+                    else retriever.getFrameAtTime(timestamp, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } catch (e: Exception) { null } ?: continue
+                if (isUsableScene(frame)) return frame
+                frame.recycle()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Scene thumbnail extraction failed", e)
+        } finally {
+            try { retriever.release() } catch (_: Exception) { }
+        }
+        return null
+    }
+
+    private fun isUsableScene(bitmap: Bitmap): Boolean {
+        val sample = Bitmap.createScaledBitmap(bitmap, 32, 18, true)
+        try {
+            val pixels = IntArray(32 * 18)
+            sample.getPixels(pixels, 0, 32, 0, 0, 32, 18)
+            var bright = 0
+            var green = 0
+            for (pixel in pixels) {
+                val r = (pixel shr 16) and 255
+                val g = (pixel shr 8) and 255
+                val b = pixel and 255
+                if (maxOf(r, g, b) > 24) bright++
+                if (g > 70 && g > r * 1.8 && g > b * 1.8) green++
+            }
+            return bright > pixels.size / 10 && green < pixels.size * 0.65
+        } finally {
+            if (sample !== bitmap) sample.recycle()
+        }
     }
 
     suspend fun getPlaylistOrGenreImage(key: String, mediaList: List<MediaWrapper>, width: Int, iconAddition: Bitmap? = null): Bitmap? {
