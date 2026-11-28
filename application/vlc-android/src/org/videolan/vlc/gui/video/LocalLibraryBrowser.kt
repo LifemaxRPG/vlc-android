@@ -38,9 +38,34 @@ internal class LocalLibraryBrowser(
         if (cameraName.matches(stem)) return false
         return entry.episode != null || media.length > 600_000L
     }
-    private val entries = allEntries.filter(::isEntertainment)
-    private val excludedEntries = allEntries.filterNot(::isEntertainment)
-    private val shows = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
+    // URI-based overrides survive rescans and never alter the underlying files.
+    private val libraryPreferences = context.getSharedPreferences("super_video_library", Context.MODE_PRIVATE)
+    private var included = libraryPreferences.getStringSet("included_uris", emptySet()).orEmpty().toSet()
+    private var excluded = libraryPreferences.getStringSet("excluded_uris", emptySet()).orEmpty().toSet()
+    private fun isIncluded(entry: Entry): Boolean {
+        val key = entry.media.uri.toString()
+        return when {
+            key in excluded -> false
+            key in included -> true
+            else -> isEntertainment(entry)
+        }
+    }
+    private val entries get() = allEntries.filter(::isIncluded)
+    private val excludedEntries get() = allEntries.filterNot(::isIncluded)
+    private val shows get() = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
+
+    private fun saveSelection(changes: Map<String, Boolean>) {
+        val nextIncluded = included.toMutableSet()
+        val nextExcluded = excluded.toMutableSet()
+        changes.forEach { (key, selected) ->
+            if (selected) { nextIncluded.add(key); nextExcluded.remove(key) }
+            else { nextExcluded.add(key); nextIncluded.remove(key) }
+        }
+        included = nextIncluded
+        excluded = nextExcluded
+        libraryPreferences.edit().putStringSet("included_uris", included)
+            .putStringSet("excluded_uris", excluded).apply()
+    }
     private val dialog = Dialog(context, android.R.style.Theme_Material_NoActionBar)
     private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(12,13,18)) }
     private val rails = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -351,6 +376,76 @@ internal class LocalLibraryBrowser(
             addView(pill("Movies & videos", videosSelected) { if (!videosSelected) other() },
                 LinearLayout.LayoutParams(0, dp(44), 1f))
         }, 2)
+        heading.addView(pill("＋ Add / manage media", false) { manageMedia(videosSelected) })
+    }
+
+    private fun manageMedia(fromMovies: Boolean) {
+        val group = allEntries.sortedBy { it.media.title.lowercase(Locale.ROOT) }
+        val selected = BooleanArray(group.size) { isIncluded(group[it]) }
+        val original = selected.copyOf()
+        val panel = LinearLayout(dialog.context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val search = EditText(dialog.context).apply {
+            hint = "Search filenames or folders"
+            setSingleLine(true)
+        }
+        panel.addView(search)
+        val count = TextView(dialog.context)
+        panel.addView(count)
+        val controls = LinearLayout(dialog.context)
+        val selectAll = Button(dialog.context).apply { text = "Select visible" }
+        val clearAll = Button(dialog.context).apply { text = "Clear visible" }
+        controls.addView(selectAll, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(clearAll, LinearLayout.LayoutParams(0, -2, 1f))
+        panel.addView(controls)
+        val picker = ListView(dialog.context)
+        panel.addView(picker, LinearLayout.LayoutParams(-1, 0, 1f))
+        val visible = group.indices.toMutableList()
+        fun updateCount() { count.text = "${selected.count { it }} of ${group.size} selected" }
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = visible.size
+            override fun getItem(position: Int) = group[visible[position]]
+            override fun getItemId(position: Int) = visible[position].toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val index = visible[position]
+                val entry = group[index]
+                return CheckBox(dialog.context).apply {
+                    text = entry.media.title + "\n" + entry.media.uri.path.orEmpty().substringBeforeLast('/')
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    isChecked = selected[index]
+                    setOnCheckedChangeListener { _, checked -> selected[index] = checked; updateCount() }
+                }
+            }
+        }
+        picker.adapter = adapter
+        selectAll.setOnClickListener { visible.forEach { selected[it] = true }; adapter.notifyDataSetChanged(); updateCount() }
+        clearAll.setOnClickListener { visible.forEach { selected[it] = false }; adapter.notifyDataSetChanged(); updateCount() }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val query = s?.toString().orEmpty()
+                visible.clear()
+                visible.addAll(group.indices.filter {
+                    group[it].media.title.contains(query, true) || group[it].media.uri.path.orEmpty().contains(query, true)
+                })
+                adapter.notifyDataSetChanged()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        updateCount()
+        val pickerDialog = AlertDialog.Builder(dialog.context).setTitle("Manage library media")
+            .setView(panel).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val changes = group.indices.filter { selected[it] != original[it] }
+                    .associate { group[it].media.uri.toString() to selected[it] }
+                if (changes.isNotEmpty()) saveSelection(changes)
+                if (fromMovies) other() else home()
+            }.create()
+        pickerDialog.show()
+        pickerDialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     private fun seasons(key: String) {
