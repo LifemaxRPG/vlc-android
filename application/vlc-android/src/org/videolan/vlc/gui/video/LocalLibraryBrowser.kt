@@ -756,8 +756,17 @@ internal class LocalLibraryBrowser(
             addView(pill("Classic VLC", false) { dialog.dismiss() })
         }
         heading.addView(toolbar)
-        heading.addView(pill("⌕  Search movies & TV shows", false) { searchLibrary() },
-            LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
+        // Keep library management reachable even when the dashboard contains many rails.
+        heading.addView(LinearLayout(dialog.context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(pill("⌕  Search", false) { searchLibrary() }.apply {
+                contentDescription = "Search movies and TV shows"
+            }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+            addView(pill("＋ Add Media", true) { manageMedia(false) }.apply {
+                contentDescription = "Add or manage local media"
+                isSelected = false
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         val scroll = ScrollView(dialog.context).apply { isFillViewport = true }
         val dashboard = LinearLayout(dialog.context).apply {
             orientation = LinearLayout.VERTICAL
@@ -825,8 +834,6 @@ internal class LocalLibraryBrowser(
         }
         if (entries.isEmpty()) dashboard.addView(label("Your library is empty. Add local videos to get started.", 16f, Color.LTGRAY))
         if (savedUris("hidden_resume").isNotEmpty()) dashboard.addView(pill("Manage hidden Continue Watching titles", false) { hiddenResumeTitles() }, LinearLayout.LayoutParams(-1, dp(48)))
-        dashboard.addView(pill("＋ Add / manage media", false) { manageMedia(false) },
-            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(16) })
     }
 
     private fun allShows() {
