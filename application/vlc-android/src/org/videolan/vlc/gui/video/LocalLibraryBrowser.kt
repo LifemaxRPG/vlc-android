@@ -579,9 +579,11 @@ internal class LocalLibraryBrowser(
             play(entry.media, false, false)
             return
         }
-        val ordered = shows[episode.show.lowercase(Locale.ROOT)].orEmpty()
-            .sortedWith(compareBy<Entry> { it.episode!!.season }
-                .thenBy { it.episode!!.episode }.thenBy { it.media.uri.toString() })
+        val ordered = logicalEpisodes(shows[episode.show.lowercase(Locale.ROOT)].orEmpty()).map { versions ->
+            versions.firstOrNull { it.media.uri == entry.media.uri }
+                ?: versions.firstOrNull { unfinished(it.media) }
+                ?: versions.maxByOrNull { it.media.length }!!
+        }
         val index = ordered.indexOfFirst { it.media.uri == entry.media.uri }
         dialog.dismiss()
         if (index < 0 || index == ordered.lastIndex) {
@@ -740,6 +742,9 @@ internal class LocalLibraryBrowser(
         val unwatched = groupedMovies.filter { matchesFilter(it, MovieFilter.UNWATCHED) }.map { it.first() }
         rail("Unwatched movies", unwatched, { openMovieFilter(MovieFilter.UNWATCHED) },
             { entry -> versions(groupedMovies.first { it.first() == entry }, ::home) })
+        val upNext = shows.toSortedMap().values.filter { series -> logicalEpisodes(series).any { episodeCompleted(it) } }
+            .mapNotNull { nextEpisode(it) }.filterNot { unfinished(it.media) }
+        rail("Up next", upNext, ::allShows, ::playEpisodeQueue, landscape = true)
         rail("TV shows", shows.toSortedMap().values.map { it.first() }, ::allShows,
             { entry -> entry.episode?.let { seasons(it.show.lowercase(Locale.ROOT)) } }, true)
         for ((key, title) in listOf("favorites" to "Favorites", "watchlist" to "Watchlist")) {
@@ -756,7 +761,7 @@ internal class LocalLibraryBrowser(
         val keys = shows.keys.sorted()
         screen("TV shows", ::home, keys.map { key ->
             val group = shows.getValue(key)
-            "${group.first().episode!!.show} · ${group.map { it.episode!!.season }.distinct().size} seasons"
+            "${group.first().episode!!.show} · ${seriesProgress(group)}"
         }, { seasons(keys[it]) }, posters = true, media = keys.map { shows.getValue(it).first().media })
     }
 
@@ -898,8 +903,32 @@ internal class LocalLibraryBrowser(
         pickerDialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
+    // Count logical episodes rather than duplicate encodes of the same episode.
+    private fun logicalEpisodes(series: List<Entry>): List<List<Entry>> =
+        series.filter { it.episode != null }.groupBy { it.episode!!.season to it.episode!!.episode }
+            .values.sortedWith(compareBy<List<Entry>> { it.first().episode!!.season }
+                .thenBy { it.first().episode!!.episode })
+
+    private fun episodeCompleted(versions: List<Entry>): Boolean =
+        versions.any { progress(it.media) >= 950 }
+
+    private fun nextEpisode(series: List<Entry>): Entry? {
+        val episodes = logicalEpisodes(series)
+        val pending = episodes.filterNot { episodeCompleted(it) }
+        val versions = pending.firstOrNull { group -> group.any { unfinished(it.media) } }
+            ?: pending.firstOrNull() ?: return null
+        return versions.firstOrNull { unfinished(it.media) }
+            ?: versions.maxByOrNull { it.media.length }
+    }
+
+    private fun seriesProgress(series: List<Entry>): String {
+        val episodes = logicalEpisodes(series)
+        return "${episodes.count { episodeCompleted(it) }} of ${episodes.size} watched"
+    }
+
     private fun seasons(key: String) {
-        val season = shows.getValue(key).map { it.episode!!.season }.minOrNull() ?: return
+        val series = shows[key].orEmpty()
+        val season = nextEpisode(series)?.episode?.season ?: series.map { it.episode!!.season }.minOrNull() ?: return
         episodes(key, season)
     }
 
@@ -909,22 +938,24 @@ internal class LocalLibraryBrowser(
         val group = series.filter { it.episode!!.season == season }.sortedBy { it.episode!!.episode }
         if (group.isEmpty()) return
         val show = group.first().episode!!.show
-        screen(show, ::home,
-            group.map { "E${it.episode!!.episode}. ${it.episode.title}" },
+        screen(show, ::allShows,
+            group.map { "E${it.episode!!.episode}. ${it.episode.title}" + if (progress(it.media) >= 950) " · Watched" else if (unfinished(it.media)) " · ${progress(it.media) / 10}% watched" else "" },
             { playEpisodeQueue(group[it]) },
             { actions(group[it].media) }, media = group.map { it.media })
-        val summary = label("${numbers.size} seasons  •  ${series.size} episodes", 14f, Color.LTGRAY).apply {
+        val summary = label("${numbers.size} seasons  •  ${seriesProgress(series)}", 14f, Color.LTGRAY).apply {
             setPadding(dp(20), 0, dp(20), dp(8))
         }
         heading.addView(summary, 2)
-        val resume = group.firstOrNull { unfinished(it.media) }
-            ?: group.firstOrNull { progress(it.media) < 950 } ?: group.first()
-        if (context.resources.configuration.screenHeightDp >= 600) heading.addView(hero(resume.media, show, "Season $season · Episode ${resume.episode!!.episode}") {
+        val next = nextEpisode(series)
+        val resume = next ?: group.first()
+        val nextLabel = if (next == null) "Series complete · Rewatch" else if (unfinished(resume.media)) "Resume" else "Up next"
+        if (context.resources.configuration.screenHeightDp >= 600) heading.addView(hero(resume.media, show,
+            "$nextLabel · S${resume.episode!!.season} E${resume.episode!!.episode}") {
             playEpisodeQueue(resume)
         }, 3, LinearLayout.LayoutParams(-1, dp(156)).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         val selector = Spinner(dialog.context).apply {
             adapter = ArrayAdapter(dialog.context, android.R.layout.simple_spinner_dropdown_item,
-                numbers.map { "Season $it" })
+                numbers.map { number -> "Season $number · " + seriesProgress(series.filter { it.episode!!.season == number }) })
             setSelection(numbers.indexOf(season))
             contentDescription = "Select season"
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
