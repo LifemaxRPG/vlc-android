@@ -93,6 +93,12 @@ internal class LocalLibraryBrowser(
         text = value; textSize = size; setTextColor(color); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
     }
     private val artworkLoader = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private data class ArtworkTarget(val image: java.lang.ref.WeakReference<ImageView>,
+        val fallback: java.lang.ref.WeakReference<View>)
+    // Accessed on the UI thread only; one decode per URI and artwork type.
+    private val pendingArtwork = mutableMapOf<String, MutableList<ArtworkTarget>>()
+    private val unavailableArtwork = android.util.LruCache<String, Boolean>(512)
+    private val artworkHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private fun pill(textValue: String, selected: Boolean, action: () -> Unit): TextView =
         label(textValue, 14f, if (selected) Color.rgb(12,13,18) else Color.WHITE).apply {
             gravity = Gravity.CENTER
@@ -115,7 +121,7 @@ internal class LocalLibraryBrowser(
         root.addView(rails)
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.setContentView(root)
-        dialog.setOnDismissListener { artworkLoader.shutdownNow(); artworkCache.evictAll() }
+        dialog.setOnDismissListener { artworkLoader.shutdownNow(); artworkHandler.removeCallbacksAndMessages(null); pendingArtwork.clear(); unavailableArtwork.evictAll(); artworkCache.evictAll() }
         dialog.setOnKeyListener { _, key, event ->
             if (key == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP && back != null) {
                 back?.invoke(); true
@@ -246,6 +252,14 @@ internal class LocalLibraryBrowser(
             fallback.visibility = View.GONE
         }
         artworkCache.get(key)?.let { display(it); return }
+        if (unavailableArtwork.get(key) == true) return
+        val target = ArtworkTarget(java.lang.ref.WeakReference(image), java.lang.ref.WeakReference(fallback))
+        pendingArtwork[key]?.let { targets ->
+            targets.removeAll { it.image.get() == null }
+            targets.add(target)
+            return
+        }
+        pendingArtwork[key] = mutableListOf(target)
         artworkLoader.execute {
             if (Thread.currentThread().isInterrupted) return@execute
             val bitmap = artworkCache.get(key) ?: runCatching {
@@ -282,10 +296,21 @@ internal class LocalLibraryBrowser(
                     }
                 } else null
             }.getOrNull()
-            if (bitmap != null && !Thread.currentThread().isInterrupted) {
-                artworkCache.put(key, bitmap)
-                image.post {
-                    if (dialog.isShowing && image.isAttachedToWindow) { image.alpha = 0f; display(bitmap); image.animate().alpha(1f).setDuration(180).start() }
+            if (!Thread.currentThread().isInterrupted) artworkHandler.post {
+                val targets = pendingArtwork.remove(key).orEmpty()
+                if (!dialog.isShowing || artworkLoader.isShutdown) return@post
+                if (bitmap == null) {
+                    unavailableArtwork.put(key, true)
+                } else {
+                    artworkCache.put(key, bitmap)
+                    targets.forEach { target ->
+                        val view = target.image.get() ?: return@forEach
+                        if (!view.isAttachedToWindow) return@forEach
+                        view.setImageBitmap(bitmap)
+                        target.fallback.get()?.visibility = View.GONE
+                        view.alpha = 0f
+                        view.animate().alpha(1f).setDuration(180).start()
+                    }
                 }
             }
         }
