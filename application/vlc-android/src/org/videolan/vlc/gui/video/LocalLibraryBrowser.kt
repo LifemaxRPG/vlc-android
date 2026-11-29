@@ -50,11 +50,23 @@ internal class LocalLibraryBrowser(
             else -> isEntertainment(entry)
         }
     }
-    private val entries get() = allEntries.filter(::isIncluded).map { entry ->
-        if (libraryPreferences.getString("kind:" + entry.media.uri.toString(), null) == "movie")
-            entry.copy(episode = null)
-        else entry
+    private fun effectiveEpisode(entry: Entry): LocalEpisodeCatalog.Episode? {
+        val uri = entry.media.uri.toString()
+        return when (libraryPreferences.getString("kind:" + uri, null)) {
+            "movie" -> null
+            "episode" -> {
+                val show = libraryPreferences.getString("show:" + uri, null).orEmpty().trim()
+                val season = libraryPreferences.getInt("season:" + uri, -1)
+                val number = libraryPreferences.getInt("episode:" + uri, -1)
+                if (show.isNotEmpty() && season in 0..999 && number in 1..999)
+                    LocalEpisodeCatalog.Episode(show, season, number,
+                        libraryPreferences.getString("title:" + uri, null).orEmpty().ifBlank { "Episode $number" })
+                else entry.episode
+            }
+            else -> entry.episode
+        }
     }
+    private val entries get() = allEntries.filter(::isIncluded).map { it.copy(episode = effectiveEpisode(it)) }
     private val excludedEntries get() = allEntries.filterNot(::isIncluded)
     private val shows get() = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
 
@@ -561,11 +573,17 @@ internal class LocalLibraryBrowser(
     private fun classify(media: MediaWrapper) {
         val entry = allEntries.firstOrNull { it.media.uri == media.uri } ?: return
         val key = "kind:" + media.uri.toString()
-        val choices = mutableListOf("Automatic classification", "Movie", "Other local video")
-        if (entry.episode != null) choices.add("TV episode (detected series)")
+        val choices = listOf("Automatic classification", "Movie", "Other local video", "TV episode (edit details)")
         AlertDialog.Builder(context).setTitle("Classify video")
             .setItems(choices.toTypedArray()) { _, index ->
+                if (index == 3) {
+                    editEpisode(entry)
+                    return@setItems
+                }
+                val uri = media.uri.toString()
                 val editor = libraryPreferences.edit()
+                    .remove("show:" + uri).remove("season:" + uri)
+                    .remove("episode:" + uri).remove("title:" + uri)
                 if (index == 1) editor.putString(key, "movie") else editor.remove(key)
                 editor.apply()
                 if (index == 0) {
@@ -577,6 +595,61 @@ internal class LocalLibraryBrowser(
                 } else saveSelection(mapOf(media.uri.toString() to (index != 2)))
                 if (index == 2) excluded() else if (index == 1) other() else home()
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun editEpisode(entry: Entry) {
+        val current = effectiveEpisode(entry) ?: entry.episode
+        val panel = LinearLayout(dialog.context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        fun field(caption: String, value: String, numeric: Boolean = false): EditText {
+            panel.addView(TextView(dialog.context).apply { text = caption })
+            return EditText(dialog.context).apply {
+                setSingleLine(true)
+                if (numeric) inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                filters = arrayOf(android.text.InputFilter.LengthFilter(if (numeric) 3 else 200))
+                setText(value)
+                contentDescription = caption
+                panel.addView(this)
+            }
+        }
+        val show = field("Series name", current?.show.orEmpty())
+        val season = field("Season (0 for specials)", current?.season?.toString() ?: "1", true)
+        val number = field("Episode number", current?.episode?.toString().orEmpty(), true)
+        val title = field("Episode title (optional)", current?.title.orEmpty())
+        val scroll = ScrollView(dialog.context).apply { addView(panel) }
+        val editorDialog = AlertDialog.Builder(dialog.context).setTitle("Edit TV episode")
+            .setView(scroll).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null).create()
+        editorDialog.setOnShowListener {
+            editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = show.text.toString().trim()
+                val seasonValue = season.text.toString().toIntOrNull()
+                val episodeValue = number.text.toString().toIntOrNull()
+                if (name.isEmpty()) { show.error = "Enter a series name"; return@setOnClickListener }
+                if (seasonValue == null || seasonValue !in 0..999) {
+                    season.error = "Enter 0–999"; return@setOnClickListener
+                }
+                if (episodeValue == null || episodeValue !in 1..999) {
+                    number.error = "Enter 1–999"; return@setOnClickListener
+                }
+                val uri = entry.media.uri.toString()
+                val nextIncluded = included + uri
+                val nextExcluded = excluded - uri
+                libraryPreferences.edit().putString("kind:" + uri, "episode")
+                    .putString("show:" + uri, name).putInt("season:" + uri, seasonValue)
+                    .putInt("episode:" + uri, episodeValue)
+                    .putString("title:" + uri, title.text.toString().trim())
+                    .putStringSet("included_uris", nextIncluded)
+                    .putStringSet("excluded_uris", nextExcluded).apply()
+                included = nextIncluded
+                excluded = nextExcluded
+                editorDialog.dismiss()
+                episodes(name.lowercase(Locale.ROOT), seasonValue)
+            }
+        }
+        editorDialog.show()
     }
 
     private fun actions(media: MediaWrapper) {
