@@ -322,13 +322,33 @@ internal class LocalLibraryBrowser(
     private fun unfinished(media: MediaWrapper): Boolean =
         media.time >= 30_000L && progress(media) in 1..949
 
+    // Use VLC's native playlist so completion advances without a second player.
+    private fun playEpisodeQueue(entry: Entry) {
+        val episode = entry.episode
+        if (episode == null) {
+            dialog.dismiss()
+            play(entry.media, false, false)
+            return
+        }
+        val ordered = shows[episode.show.lowercase(Locale.ROOT)].orEmpty()
+            .sortedWith(compareBy<Entry> { it.episode!!.season }
+                .thenBy { it.episode!!.episode }.thenBy { it.media.uri.toString() })
+        val index = ordered.indexOfFirst { it.media.uri == entry.media.uri }
+        dialog.dismiss()
+        if (index < 0 || index == ordered.lastIndex) {
+            play(entry.media, false, false)
+        } else {
+            org.videolan.vlc.media.MediaUtils.openList(context, ordered.map { it.media }, index)
+        }
+    }
+
     private fun continueWatching() {
         val group = entries.filter { unfinished(it.media) }
             .sortedBy { it.media.title.lowercase(Locale.ROOT) }
         screen("Continue watching", ::home, group.map {
             val episode = it.episode
             if (episode == null) it.media.title else "${episode.show} · S${episode.season} E${episode.episode} · ${episode.title}"
-        }, { dialog.dismiss(); play(group[it].media, false, false) },
+        }, { playEpisodeQueue(group[it]) },
             { actions(group[it].media) }, media = group.map { it.media })
     }
 
@@ -372,7 +392,7 @@ internal class LocalLibraryBrowser(
                             loadArtwork(entry.media, image, fallback)
                             addView(art, LinearLayout.LayoutParams(-1, dp(88)))
                             addView(label(entry.episode?.show ?: entry.media.title, 13f))
-                            setOnClickListener { dialog.dismiss(); play(entry.media, false, false) }
+                            setOnClickListener { playEpisodeQueue(entry) }
                             setOnLongClickListener { actions(entry.media); true }
                         }, LinearLayout.LayoutParams(dp(164), -2))
                     }
@@ -527,14 +547,16 @@ internal class LocalLibraryBrowser(
         val show = group.first().episode!!.show
         screen(show, ::home,
             group.map { "E${it.episode!!.episode}. ${it.episode.title}" },
-            { dialog.dismiss(); play(group[it].media, false, false) },
+            { playEpisodeQueue(group[it]) },
             { actions(group[it].media) }, media = group.map { it.media })
         val summary = label("${numbers.size} seasons  •  ${series.size} episodes", 14f, Color.LTGRAY).apply {
             setPadding(dp(20), 0, dp(20), dp(8))
         }
         heading.addView(summary, 2)
-        if (context.resources.configuration.screenHeightDp >= 600) heading.addView(hero(group.first().media, show, "Season $season") {
-            dialog.dismiss(); play(group.first().media, false, false)
+        val resume = group.firstOrNull { unfinished(it.media) }
+            ?: group.firstOrNull { progress(it.media) < 950 } ?: group.first()
+        if (context.resources.configuration.screenHeightDp >= 600) heading.addView(hero(resume.media, show, "Season $season · Episode ${resume.episode!!.episode}") {
+            playEpisodeQueue(resume)
         }, 3, LinearLayout.LayoutParams(-1, dp(156)).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         val selector = Spinner(dialog.context).apply {
             adapter = ArrayAdapter(dialog.context, android.R.layout.simple_spinner_dropdown_item,
