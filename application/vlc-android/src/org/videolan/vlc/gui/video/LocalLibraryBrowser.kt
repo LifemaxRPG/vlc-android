@@ -150,12 +150,13 @@ internal class LocalLibraryBrowser(
             override fun getItem(position: Int) = labels[visible[position]]
             override fun getItemId(position: Int) = visible[position].toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val outer = LinearLayout(dialog.context).apply { setPadding(0, dp(4), 0, dp(4)) }
+                val outer = LinearLayout(dialog.context).apply { setPadding(0, dp(4), 0, dp(4)); orientation = LinearLayout.VERTICAL }
                 val card = LinearLayout(dialog.context).apply {
                     orientation = if (posters) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = surface(Color.rgb(22,24,32))
-                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                    background = surface(Color.rgb(22,24,32), 16)
+                    clipToOutline = true
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
                 }
                 val itemIndex = visible[position]
                 val item = media.getOrNull(itemIndex)
@@ -175,7 +176,7 @@ internal class LocalLibraryBrowser(
                         contentDescription = "Playback progress ${progress / 10}%"
                     }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
                 }
-                card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(210)) else LinearLayout.LayoutParams(dp(112), dp(68)))
+                card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp((context.resources.configuration.screenWidthDp / list.numColumns.coerceAtLeast(2) - 20).coerceIn(100, 220) * 3 / 2)) else LinearLayout.LayoutParams(dp(112), dp(68)))
                 loadArtwork(item, image, fallback, series = posters && options == null)
                 val titleView = label(getItem(position), 15f).apply {
                     setTypeface(null, Typeface.BOLD)
@@ -191,11 +192,11 @@ internal class LocalLibraryBrowser(
                     }
                 }
                 card.addView(details, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
-                if (options != null) card.addView(label("⋮", 24f).apply {
+                if (options != null) card.addView(label(if (posters) "More options  ⋯" else "⋮", if (posters) 13f else 24f).apply {
                     gravity = Gravity.CENTER
                     contentDescription = "Playback options"
                     setOnClickListener { options.invoke(itemIndex) }
-                }, LinearLayout.LayoutParams(dp(40), dp(48)))
+                }, if (posters) LinearLayout.LayoutParams(-1, dp(40)) else LinearLayout.LayoutParams(dp(40), dp(48)))
                 outer.addView(card, LinearLayout.LayoutParams(-1, -2))
                 return outer
             }
@@ -576,12 +577,24 @@ internal class LocalLibraryBrowser(
         })
     }
 
+    private fun featuredMovie(group: List<Entry>) {
+        if (context.resources.configuration.screenHeightDp < 720) return
+        val featured = group.firstOrNull { unfinished(it.media) }
+            ?: group.filter { it.media.length >= 40 * 60_000L }.maxByOrNull { it.media.length }
+            ?: return
+        rails.addView(hero(featured.media, featured.media.title,
+            if (unfinished(featured.media)) "Continue watching" else "Featured from your library") {
+            dialog.dismiss(); play(featured.media, false, false)
+        }, LinearLayout.LayoutParams(-1, dp(180)).apply { setMargins(dp(12), dp(4), dp(12), dp(12)) })
+    }
+
     private fun other() {
         val group = entries.filter { it.episode == null }.sortedBy { it.media.title.lowercase(Locale.ROOT) }
         screen("Movies & videos", null, group.map { it.media.title },
             { dialog.dismiss(); play(group[it].media, false, false) }, { actions(group[it].media) },
             posters = true, media = group.map { it.media })
         navigation(true)
+        featuredMovie(group)
         if (excludedEntries.isNotEmpty()) heading.addView(pill("Other local videos (${excludedEntries.size})", false) { excluded() })
     }
 
