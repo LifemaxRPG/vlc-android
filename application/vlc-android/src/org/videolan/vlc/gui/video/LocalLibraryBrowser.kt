@@ -31,6 +31,52 @@ internal class LocalLibraryBrowser(
         Entry(media, LocalEpisodeCatalog.parse(parts.lastOrNull() ?: media.title,
             parts.getOrNull(parts.size - 2).orEmpty(), parts.getOrNull(parts.size - 3).orEmpty()))
     }
+    private data class MovieName(val title: String, val year: Int?, val quality: String?) {
+        val label get() = if (year == null) title else "$title ($year)"
+        val key get() = title.lowercase(Locale.ROOT) + "|" + year
+    }
+    private val videoExtension = Regex("""\.(mkv|mp4|avi|mov|webm|m4v|ts|wmv|mpg|mpeg)$""", RegexOption.IGNORE_CASE)
+    private val releaseMarker = Regex("""(?i)(?:^|[\s._\-\[(])(2160p|1080p|720p|480p|4k|bluray|blu-ray|web[- .]?dl|webrip|hdtv|brrip|dvdrip|x26[45]|h26[45]|hevc|av1)(?=$|[\s._\-\])])""")
+    private val yearSuffix = Regex("""(?:\s+|\s*\()((?:19|20)\d{2})\)?$""")
+    private val qualityMarker = Regex("""(?i)\b(2160p|1080p|720p|480p|4k)\b""")
+    private val movieNames = mutableMapOf<String, MovieName>()
+    private fun movieName(media: MediaWrapper): MovieName = movieNames.getOrPut(media.uri.toString()) {
+        val raw = media.title.ifBlank { media.uri.path.orEmpty().substringAfterLast('/') }
+        val stem = raw.replace(videoExtension, "")
+        val marker = releaseMarker.find(stem)
+        val cleaned = (marker?.let { stem.substring(0, it.range.first) } ?: stem)
+            .replace(Regex("""[._]+"""), " ").trim(' ', '-', '[', ']', '(')
+        val match = yearSuffix.find(cleaned)
+        val year = match?.groupValues?.get(1)?.toIntOrNull()?.takeIf {
+            it in 1900..(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1)
+        }
+        val title = (if (year != null && match != null) cleaned.substring(0, match.range.first) else cleaned)
+            .trim(' ', '-', '(', ')').replace(Regex("""\s+"""), " ").ifBlank { raw }
+        MovieName(title, year, qualityMarker.find(stem)?.value?.uppercase(Locale.ROOT))
+    }
+    private fun movieLabel(media: MediaWrapper) = movieName(media).label
+    private fun entryLabel(entry: Entry) = entry.episode?.let {
+        "${it.show} · S${it.season} E${it.episode}"
+    } ?: movieLabel(entry.media)
+    // Only merge explicit title/year matches; yearless files remain independently visible.
+    private fun movieGroups(): List<List<Entry>> = entries.filter { it.episode == null }
+        .groupBy { entry ->
+            val name = movieName(entry.media)
+            if (name.year == null) "uri:" + entry.media.uri.toString() else "movie:" + name.key
+        }.values.map { group ->
+            group.sortedWith(compareByDescending<Entry> { unfinished(it.media) }
+                .thenByDescending { it.media.length }.thenBy { it.media.uri.toString() })
+        }.sortedBy { movieLabel(it.first().media).lowercase(Locale.ROOT) }
+    private fun versions(group: List<Entry>, previous: () -> Unit) {
+        if (group.size == 1) { movieDetails(group.first().media, previous); return }
+        AlertDialog.Builder(dialog.context).setTitle(movieLabel(group.first().media))
+            .setItems(group.map { entry ->
+                val media = entry.media
+                val quality = movieName(media).quality ?: "Local version"
+                "$quality · ${media.uri.path.orEmpty().substringAfterLast('/').ifBlank { media.title }}"
+            }.toTypedArray()) { _, index -> movieDetails(group[index].media, previous) }
+            .setNegativeButton("Cancel", null).show()
+    }
     private fun isEntertainment(entry: Entry): Boolean {
         val media = entry.media
         val filename = media.uri.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: media.title
@@ -58,7 +104,7 @@ internal class LocalLibraryBrowser(
         val group = entries.filter { it.media.uri.toString() in saved }
             .sortedBy { it.media.title.lowercase(Locale.ROOT) }
         screen(if (key == "favorites") "Favorites" else "Watchlist", previous,
-            group.map { it.episode?.let { ep -> "${ep.show} · S${ep.season} E${ep.episode}" } ?: it.media.title },
+            group.map { entryLabel(it) },
             { index ->
                 val entry = group[index]
                 if (entry.episode == null) movieDetails(entry.media) { savedCollection(key, previous) }
@@ -185,6 +231,7 @@ internal class LocalLibraryBrowser(
     private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null, posters: Boolean = false, media: List<MediaWrapper> = emptyList()) {
         back = previous
         list.visibility = View.VISIBLE
+        rails.layoutParams = LinearLayout.LayoutParams(-1, -2)
         list.numColumns = if (posters) (context.resources.configuration.screenWidthDp / 155).coerceIn(2, 6) else 1
         heading.removeAllViews()
         rails.removeAllViews()
@@ -243,7 +290,8 @@ internal class LocalLibraryBrowser(
                     val terms = s?.toString().orEmpty().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
                     visible.clear()
                     visible.addAll(labels.indices.filter { index ->
-                        terms.all { term -> labels[index].contains(term, ignoreCase = true) }
+                        terms.all { term -> labels[index].contains(term, ignoreCase = true) ||
+                            media.getOrNull(index)?.title?.contains(term, ignoreCase = true) == true }
                     })
                     adapter.notifyDataSetChanged()
                     list.setSelection(0)
@@ -447,6 +495,7 @@ internal class LocalLibraryBrowser(
         rails.removeAllViews()
         list.adapter = null
         list.visibility = View.GONE
+        rails.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         val toolbar = LinearLayout(dialog.context).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -462,11 +511,12 @@ internal class LocalLibraryBrowser(
             setPadding(dp(12), 0, dp(12), dp(20))
         }
         scroll.addView(dashboard)
-        rails.addView(scroll, LinearLayout.LayoutParams(-1, -2))
-        val movies = entries.filter { it.episode == null }.sortedBy { it.media.title.lowercase(Locale.ROOT) }
+        rails.addView(scroll, LinearLayout.LayoutParams(-1, -1))
+        val groupedMovies = movieGroups()
+        val movies = groupedMovies.map { it.first() }
         val resumable = entries.filter { unfinished(it.media) }
         val featured = resumable.firstOrNull() ?: movies.maxByOrNull { it.media.length }
-        if (featured != null) dashboard.addView(hero(featured.media, featured.episode?.show ?: featured.media.title,
+        if (featured != null) dashboard.addView(hero(featured.media, featured.episode?.show ?: movieLabel(featured.media),
             if (unfinished(featured.media)) "Continue watching" else "Featured from your library") {
             playEpisodeQueue(featured)
         }, LinearLayout.LayoutParams(-1, dp(200)))
@@ -491,7 +541,7 @@ internal class LocalLibraryBrowser(
                 addView(LinearLayout(dialog.context).apply {
                     group.take(12).forEach { entry ->
                         val holder = MediaCard(true, false)
-                        holder.title.text = if (series) entry.episode?.show ?: entry.media.title else entry.media.title
+                        holder.title.text = if (series) entry.episode?.show ?: entry.media.title else entryLabel(entry)
                         holder.duration.visibility = View.GONE
                         holder.progressBar.visibility = if (!series && unfinished(entry.media)) View.VISIBLE else View.GONE
                         holder.progressBar.progress = progress(entry.media)
@@ -504,7 +554,7 @@ internal class LocalLibraryBrowser(
             })
         }
         rail("Continue watching", resumable, ::continueWatching, ::playEpisodeQueue)
-        rail("Movies", movies, ::other, { movieDetails(it.media, ::home) })
+        rail("Movies", movies, ::other, { entry -> versions(groupedMovies.first { it.first() == entry }, ::home) })
         rail("TV shows", shows.toSortedMap().values.map { it.first() }, ::allShows,
             { entry -> entry.episode?.let { seasons(it.show.lowercase(Locale.ROOT)) } }, true)
         for ((key, title) in listOf("favorites" to "Favorites", "watchlist" to "Watchlist")) {
@@ -710,7 +760,7 @@ internal class LocalLibraryBrowser(
         val featured = group.firstOrNull { unfinished(it.media) }
             ?: group.filter { it.media.length >= 40 * 60_000L }.maxByOrNull { it.media.length }
             ?: return
-        rails.addView(hero(featured.media, featured.media.title,
+        rails.addView(hero(featured.media, movieLabel(featured.media),
             if (unfinished(featured.media)) "Continue watching" else "Featured from your library") {
             dialog.dismiss(); play(featured.media, false, false)
         }, LinearLayout.LayoutParams(-1, dp(180)).apply { setMargins(dp(12), dp(4), dp(12), dp(12)) })
@@ -722,7 +772,7 @@ internal class LocalLibraryBrowser(
             .sortedWith(compareByDescending<Entry> {
                 folder.isNotEmpty() && it.media.uri.path.orEmpty().substringBeforeLast('/', "") == folder
             }.thenBy { it.media.title.lowercase(Locale.ROOT) }).take(12).toList()
-        screen(movie.title, previous, related.map { it.media.title },
+        screen(movieLabel(movie), previous, related.map { movieLabel(it.media) },
             { movieDetails(related[it].media, previous) }, { actions(related[it].media) },
             posters = true, media = related.map { it.media })
         // Details are not a search page; reserve the grid for related local titles.
@@ -741,7 +791,7 @@ internal class LocalLibraryBrowser(
         val panel = LinearLayout(dialog.context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(8))
-            addView(hero(movie, movie.title, subtitle) { launch(false, false) },
+            addView(hero(movie, movieLabel(movie), subtitle) { launch(false, false) },
                 LinearLayout.LayoutParams(-1, dp(if (context.resources.configuration.screenHeightDp >= 700) 220 else 120)))
             if (unfinished(movie)) addView(ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
@@ -778,9 +828,13 @@ internal class LocalLibraryBrowser(
     }
 
     private fun other() {
-        val group = entries.filter { it.episode == null }.sortedBy { it.media.title.lowercase(Locale.ROOT) }
-        screen("Movies & videos", null, group.map { it.media.title },
-            { movieDetails(group[it].media) }, { actions(group[it].media) },
+        val groups = movieGroups()
+        val group = groups.map { it.first() }
+        screen("Movies & videos", ::home, groups.map { versions ->
+            movieLabel(versions.first().media) + if (versions.size > 1) " · ${versions.size} versions" else ""
+        }, { versions(groups[it], ::other) }, { index ->
+            if (groups[index].size > 1) versions(groups[index], ::other) else actions(group[index].media)
+        },
             posters = true, media = group.map { it.media })
         navigation(true)
         featuredMovie(group)
