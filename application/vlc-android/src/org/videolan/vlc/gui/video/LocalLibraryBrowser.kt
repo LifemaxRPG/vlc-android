@@ -66,11 +66,27 @@ internal class LocalLibraryBrowser(
             else -> entry.episode
         }
     }
-    private val entries get() = allEntries.filter(::isIncluded).map { it.copy(episode = effectiveEpisode(it)) }
-    private val excludedEntries get() = allEntries.filterNot(::isIncluded)
-    private val shows get() = entries.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) }
+    private data class LibraryIndex(val entries: List<Entry>, val excluded: List<Entry>,
+        val shows: Map<String, List<Entry>>)
+    private var cachedIndex: LibraryIndex? = null
+    private fun libraryIndex(): LibraryIndex {
+        cachedIndex?.let { return it }
+        val selected = ArrayList<Entry>()
+        val rejected = ArrayList<Entry>()
+        allEntries.forEach { entry ->
+            if (isIncluded(entry)) selected.add(entry.copy(episode = effectiveEpisode(entry)))
+            else rejected.add(entry)
+        }
+        return LibraryIndex(selected, rejected,
+            selected.filter { it.episode != null }.groupBy { it.episode!!.show.lowercase(Locale.ROOT) })
+            .also { cachedIndex = it }
+    }
+    private val entries get() = libraryIndex().entries
+    private val excludedEntries get() = libraryIndex().excluded
+    private val shows get() = libraryIndex().shows
 
     private fun saveSelection(changes: Map<String, Boolean>) {
+        cachedIndex = null
         val nextIncluded = included.toMutableSet()
         val nextExcluded = excluded.toMutableSet()
         changes.forEach { (key, selected) ->
@@ -218,9 +234,13 @@ internal class LocalLibraryBrowser(
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    val terms = s?.toString().orEmpty().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
                     visible.clear()
-                    visible.addAll(labels.indices.filter { labels[it].contains(s?.toString().orEmpty(), ignoreCase = true) })
+                    visible.addAll(labels.indices.filter { index ->
+                        terms.all { term -> labels[index].contains(term, ignoreCase = true) }
+                    })
                     adapter.notifyDataSetChanged()
+                    list.setSelection(0)
                 }
                 override fun afterTextChanged(s: Editable?) {}
             })
@@ -646,6 +666,7 @@ internal class LocalLibraryBrowser(
                     .remove("episode:" + uri).remove("title:" + uri)
                 if (index == 1) editor.putString(key, "movie") else editor.remove(key)
                 editor.apply()
+                cachedIndex = null
                 if (index == 0) {
                     val uri = media.uri.toString()
                     included = included - uri
@@ -705,6 +726,7 @@ internal class LocalLibraryBrowser(
                     .putStringSet("excluded_uris", nextExcluded).apply()
                 included = nextIncluded
                 excluded = nextExcluded
+                cachedIndex = null
                 editorDialog.dismiss()
                 episodes(name.lowercase(Locale.ROOT), seasonValue)
             }
