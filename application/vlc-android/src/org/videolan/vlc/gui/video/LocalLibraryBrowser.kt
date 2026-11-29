@@ -632,6 +632,41 @@ internal class LocalLibraryBrowser(
         }
     }
 
+    private enum class MovieFilter(val caption: String) {
+        ALL("All movies"), UNWATCHED("Unwatched"), IN_PROGRESS("In progress"), COMPLETED("Completed")
+    }
+    private enum class MovieSort(val caption: String) {
+        TITLE("Title A–Z"), YEAR("Release year"), LENGTH("Runtime"), RECENT("Recently modified")
+    }
+    private var movieFilter = MovieFilter.ALL
+    private var movieSort = MovieSort.TITLE
+    private fun matchesFilter(group: List<Entry>, filter: MovieFilter): Boolean = when (filter) {
+        MovieFilter.ALL -> true
+        MovieFilter.UNWATCHED -> group.all { it.media.time < 30_000L && progress(it.media) < 950 }
+        MovieFilter.IN_PROGRESS -> group.any { unfinished(it.media) }
+        MovieFilter.COMPLETED -> group.any { progress(it.media) >= 950 }
+    }
+    private fun modified(media: MediaWrapper): Long =
+        if (media.uri.scheme == "file") runCatching {
+            media.uri.path?.let { java.io.File(it).lastModified() } ?: 0L
+        }.getOrDefault(0L) else 0L
+
+    private fun filteredMovies(filter: MovieFilter, sort: MovieSort): List<List<Entry>> {
+        val groups = movieGroups().filter { matchesFilter(it, filter) }
+        return when (sort) {
+            MovieSort.TITLE -> groups
+            MovieSort.YEAR -> groups.sortedByDescending { movieName(it.first().media).year ?: 0 }
+            MovieSort.LENGTH -> groups.sortedByDescending { group -> group.maxOf { it.media.length } }
+            MovieSort.RECENT -> groups.map { group -> group to group.maxOf { modified(it.media) } }
+                .sortedByDescending { it.second }.map { it.first }
+        }
+    }
+
+    private fun openMovieFilter(filter: MovieFilter) {
+        movieFilter = filter
+        other()
+    }
+
     private fun home() {
         back = null
         heading.removeAllViews()
@@ -667,7 +702,7 @@ internal class LocalLibraryBrowser(
         }, LinearLayout.LayoutParams(-1, dp(200)))
         dashboard.addView(LinearLayout(dialog.context).apply {
             setPadding(0, dp(12), 0, dp(8))
-            addView(pill("Movies", false) { other() }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+            addView(pill("Movies", false) { openMovieFilter(MovieFilter.ALL) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
             addView(pill("TV shows", false) { allShows() }, LinearLayout.LayoutParams(0, dp(44), 1f))
         })
         dashboard.addView(LinearLayout(dialog.context).apply {
@@ -701,7 +736,10 @@ internal class LocalLibraryBrowser(
             })
         }
         rail("Continue watching", resumable, ::continueWatching, ::playEpisodeQueue, landscape = true)
-        rail("Movies", movies, ::other, { entry -> versions(groupedMovies.first { it.first() == entry }, ::home) })
+        rail("Movies", movies, { openMovieFilter(MovieFilter.ALL) }, { entry -> versions(groupedMovies.first { it.first() == entry }, ::home) })
+        val unwatched = groupedMovies.filter { matchesFilter(it, MovieFilter.UNWATCHED) }.map { it.first() }
+        rail("Unwatched movies", unwatched, { openMovieFilter(MovieFilter.UNWATCHED) },
+            { entry -> versions(groupedMovies.first { it.first() == entry }, ::home) })
         rail("TV shows", shows.toSortedMap().values.map { it.first() }, ::allShows,
             { entry -> entry.episode?.let { seasons(it.show.lowercase(Locale.ROOT)) } }, true)
         for ((key, title) in listOf("favorites" to "Favorites", "watchlist" to "Watchlist")) {
@@ -975,7 +1013,7 @@ internal class LocalLibraryBrowser(
     }
 
     private fun other() {
-        val groups = movieGroups()
+        val groups = filteredMovies(movieFilter, movieSort)
         val group = groups.map { it.first() }
         screen("Movies & videos", ::home, groups.map { versions ->
             movieLabel(versions.first().media) + if (versions.size > 1) " · ${versions.size} versions" else ""
@@ -984,7 +1022,32 @@ internal class LocalLibraryBrowser(
         },
             posters = true, media = group.map { it.media })
         navigation(true)
-        featuredMovie(group)
+        val controls = LinearLayout(dialog.context).apply {
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            addView(pill(movieFilter.caption + " ▾", movieFilter != MovieFilter.ALL) {
+                val choices = MovieFilter.values()
+                AlertDialog.Builder(dialog.context).setTitle("Filter movies")
+                    .setSingleChoiceItems(choices.map { it.caption }.toTypedArray(), choices.indexOf(movieFilter)) { picker, index ->
+                        picker.dismiss()
+                        movieFilter = choices[index]
+                        other()
+                    }.setNegativeButton("Cancel", null).show()
+            }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+            addView(pill(movieSort.caption + " ▾", movieSort != MovieSort.TITLE) {
+                val choices = MovieSort.values()
+                AlertDialog.Builder(dialog.context).setTitle("Sort movies")
+                    .setSingleChoiceItems(choices.map { it.caption }.toTypedArray(), choices.indexOf(movieSort)) { picker, index ->
+                        picker.dismiss()
+                        movieSort = choices[index]
+                        other()
+                    }.setNegativeButton("Cancel", null).show()
+            }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }
+        heading.addView(controls, 3)
+        heading.addView(label("${groups.size} titles", 13f, Color.LTGRAY).apply {
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }, 4)
+        if (movieFilter == MovieFilter.ALL && movieSort == MovieSort.TITLE) featuredMovie(group)
         if (excludedEntries.isNotEmpty()) heading.addView(pill("Other local videos (${excludedEntries.size})", false) { excluded() })
     }
 
