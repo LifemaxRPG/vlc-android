@@ -28,9 +28,32 @@ internal class LocalLibraryBrowser(
     )
     private val allEntries = videos.distinctBy { it.uri.toString() }.map { media ->
         val parts = media.uri.path.orEmpty().split('/').filter { it.isNotBlank() }
-        Entry(media, LocalEpisodeCatalog.parse(parts.lastOrNull() ?: media.title,
-            parts.getOrNull(parts.size - 2).orEmpty(), parts.getOrNull(parts.size - 3).orEmpty()))
+        val filename = parts.lastOrNull() ?: media.title
+        Entry(media, LocalEpisodeCatalog.parse(filename,
+            parts.getOrNull(parts.size - 2).orEmpty(), parts.getOrNull(parts.size - 3).orEmpty())
+            ?: recoverEpisode(filename, media.length))
     }
+    private fun recoverEpisode(filename: String, duration: Long): LocalEpisodeCatalog.Episode? {
+        val match = Regex("""(?i)^(?:[a-z0-9]+[ ._-]+)?(king[ ._-]*of[ ._-]*the[ ._-]*hill)[ ._-]+(\d{3,4})(?:[ ._-]|$)""").find(filename)
+        if (duration in 1..1_799_999L && match != null) {
+            val digits = match.groupValues[2]
+            val season = digits.dropLast(2).toInt()
+            val episode = digits.takeLast(2).toInt()
+            if (season in 1..99 && episode in 1..99)
+                return LocalEpisodeCatalog.Episode("King of the Hill", season, episode, "Episode $episode")
+        }
+        return null
+    }
+
+    private fun canonicalShow(value: String): String {
+        val cleaned = value.replace(Regex("""[._]+"""), " ").trim().replace(Regex("""\s+"""), " ")
+        return when (cleaned.lowercase(Locale.ROOT).replace(" ", "")) {
+            "kingofthehill" -> "King of the Hill"
+            "futurama" -> "Futurama"
+            else -> cleaned
+        }
+    }
+
     private data class MovieName(val title: String, val year: Int?, val quality: String?) {
         val label get() = if (year == null) title else "$title ($year)"
         val key get() = title.lowercase(Locale.ROOT) + "|" + year
@@ -82,7 +105,7 @@ internal class LocalLibraryBrowser(
         val filename = media.uri.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: media.title
         val stem = filename.substringBeforeLast('.', filename)
         if (cameraName.matches(stem)) return false
-        return entry.episode != null || media.length > 600_000L
+        return entry.episode != null || media.length >= 1_800_000L
     }
     // URI-based overrides survive rescans and never alter the underlying files.
     private val libraryPreferences = context.getSharedPreferences("super_video_library", Context.MODE_PRIVATE)
@@ -158,7 +181,7 @@ internal class LocalLibraryBrowser(
         val selected = ArrayList<Entry>()
         val rejected = ArrayList<Entry>()
         allEntries.forEach { entry ->
-            if (isIncluded(entry)) selected.add(entry.copy(episode = effectiveEpisode(entry)))
+            if (isIncluded(entry)) selected.add(entry.copy(episode = effectiveEpisode(entry)?.let { it.copy(show = canonicalShow(it.show)) }))
             else rejected.add(entry)
         }
         return LibraryIndex(selected, rejected,
@@ -227,6 +250,10 @@ internal class LocalLibraryBrowser(
         root.addView(heading)
         root.addView(rails)
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            view.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
+            insets.consumeSystemWindowInsets()
+        }
         dialog.setContentView(root)
         dialog.setOnDismissListener { artworkLoader.shutdownNow(); artworkHandler.removeCallbacksAndMessages(null); pendingArtwork.clear(); unavailableArtwork.evictAll(); artworkCache.evictAll() }
         dialog.setOnKeyListener { _, key, event ->
@@ -524,9 +551,45 @@ internal class LocalLibraryBrowser(
         }
     }
 
+    private fun onlineSeriesPoster(show: String): android.graphics.Bitmap? {
+        val query = java.net.URLEncoder.encode(show, "UTF-8")
+        fun bytes(url: String, limit: Int): ByteArray {
+            val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("User-Agent", "SuperVideo/1.0")
+            try {
+                if (connection.responseCode != 200) throw java.io.IOException("HTTP " + connection.responseCode)
+                return connection.inputStream.use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (output.size() + count > limit) throw java.io.IOException("Artwork response too large")
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                }
+            } finally { connection.disconnect() }
+        }
+        val results = org.json.JSONArray(String(bytes("https://api.tvmaze.com/search/shows?q=$query", 512 * 1024), Charsets.UTF_8))
+        val matches = (0 until results.length()).mapNotNull { results.optJSONObject(it)?.optJSONObject("show") }
+            .filter { canonicalShow(it.optString("name")).equals(show, true) }
+        if (matches.size != 1) return null
+        val url = matches.first().optJSONObject("image")?.optString("medium") ?: return null
+        val uri = android.net.Uri.parse(url)
+        if (uri.scheme != "https" || uri.host != "static.tvmaze.com") return null
+        val data = bytes(url, 2 * 1024 * 1024)
+        return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)
+    }
+
     private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View, series: Boolean = false) {
         if (item == null || artworkLoader.isShutdown) return
-        val key = item.uri.toString() + if (series) "#series" else "#video"
+        val show = if (series) entries.firstOrNull { it.media.uri == item.uri }?.episode?.show else null
+        val online = show != null && libraryPreferences.getBoolean("online_posters", false)
+        val key = item.uri.toString() + if (online) "#online-series-v1" else if (series) "#series" else "#video"
         image.tag = key
         fun display(bitmap: android.graphics.Bitmap) {
             image.setImageBitmap(bitmap)
@@ -557,6 +620,7 @@ internal class LocalLibraryBrowser(
                 val disk = runCatching { artworkDiskFile(item, key, sources) }.getOrNull()
                 val stored = disk?.let { runCatching { readDiskArtwork(it) }.getOrNull() }
                 stored ?: (sources.asSequence().mapNotNull { decodeArtwork(it) }.firstOrNull()
+                    ?: (if (online && show != null) runCatching { onlineSeriesPoster(show) }.getOrNull() else null)
                     ?: extractArtwork(item))?.also { generated ->
                     if (disk != null) writeDiskArtwork(disk, generated)
                 }
@@ -787,6 +851,13 @@ internal class LocalLibraryBrowser(
                 isSelected = false
             }, LinearLayout.LayoutParams(0, dp(48), 1f))
         }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
+        heading.addView(pill(if (libraryPreferences.getBoolean("online_posters", false)) "Online TV posters: On" else "Online TV posters: Off", false) {
+            AlertDialog.Builder(dialog.context).setTitle("TV artwork from TVmaze")
+                .setMessage("Enable online artwork? Only recognized show names are sent to TVmaze. Local video files stay on your device. Artwork is cached for offline use.")
+                .setPositiveButton("Enable") { _, _ -> libraryPreferences.edit().putBoolean("online_posters", true).apply(); home() }
+                .setNegativeButton("Disable") { _, _ -> libraryPreferences.edit().putBoolean("online_posters", false).apply(); home() }
+                .setNeutralButton("TVmaze credits") { _, _ -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.tvmaze.com/"))) } }.show()
+        })
         val scroll = ScrollView(dialog.context).apply { isFillViewport = true }
         val dashboard = LinearLayout(dialog.context).apply {
             orientation = LinearLayout.VERTICAL
