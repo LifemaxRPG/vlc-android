@@ -259,6 +259,7 @@ internal class LocalLibraryBrowser(
                 val itemIndex = visible[position]
                 val item = media.getOrNull(itemIndex)
                 holder.title.text = getItem(position)
+                holder.bindBadge(if (item != null && options != null && posters) movieName(item).quality else null)
                 holder.image.animate().cancel()
                 holder.image.alpha = 1f
                 holder.image.setImageDrawable(null)
@@ -307,10 +308,19 @@ internal class LocalLibraryBrowser(
         if (labels.isEmpty()) heading.addView(label("No videos found in this section", 16f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(24), dp(16), dp(24)) })
     }
 
-    private inner class MediaCard(val posters: Boolean, val hasOptions: Boolean) {
+    private inner class MediaCard(val posters: Boolean, val hasOptions: Boolean, private val railWidth: Int? = null, private val landscape: Boolean = false) {
         val outer = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
         val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        val fallback = label(if (hasOptions) "▶" else "TV", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }
+        val fallback = label("▶", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        val badge = label("", 11f).apply {
+            setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+            background = surface(Color.argb(220, 12, 13, 18), 6)
+            setPadding(dp(6), dp(3), dp(6), dp(3)); visibility = View.GONE
+        }
+        fun bindBadge(value: String?) {
+            badge.text = value.orEmpty()
+            badge.visibility = if (value.isNullOrBlank()) View.GONE else View.VISIBLE
+        }
         val progressBar = ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
@@ -333,8 +343,12 @@ internal class LocalLibraryBrowser(
                 addView(image, FrameLayout.LayoutParams(-1, -1))
                 addView(fallback, FrameLayout.LayoutParams(-1, -1))
                 addView(progressBar, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
+                addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(6); marginEnd = dp(6) })
             }
-            card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp((context.resources.configuration.screenWidthDp / list.numColumns.coerceAtLeast(2) - 20).coerceIn(100, 220) * 3 / 2)) else LinearLayout.LayoutParams(dp(112), dp(68)))
+            val artWidth = (railWidth?.minus(8) ?: ((context.resources.configuration.screenWidthDp - 24 - (list.numColumns - 1) * 10) / list.numColumns.coerceAtLeast(2) - 8)).coerceAtLeast(60)
+            val artHeight = if (landscape) artWidth * 9 / 16 else artWidth * 3 / 2
+            card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp(artHeight)) else LinearLayout.LayoutParams(dp(112), dp(68)))
+            if (posters) title.minLines = 2
             val details = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(duration) }
             card.addView(details, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
             if (hasOptions) card.addView(optionsButton, if (posters) LinearLayout.LayoutParams(-1, dp(40)) else LinearLayout.LayoutParams(dp(40), dp(48)))
@@ -438,19 +452,19 @@ internal class LocalLibraryBrowser(
             clipToOutline = true
             val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
             addView(image, FrameLayout.LayoutParams(-1, -1))
-            val fallback = label("TV", 32f, Color.LTGRAY).apply { gravity = Gravity.CENTER }
+            val fallback = label("▶", 32f, Color.LTGRAY).apply { gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
             addView(fallback, FrameLayout.LayoutParams(-1, -1))
             loadArtwork(item, image, fallback)
             addView(View(dialog.context).apply {
                 background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.TRANSPARENT, Color.rgb(18,18,22)))
+                    intArrayOf(Color.argb(20, 12, 13, 18), Color.argb(90, 12, 13, 18), Color.rgb(12,13,18)))
             }, FrameLayout.LayoutParams(-1, -1))
             addView(LinearLayout(dialog.context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(8), dp(16), dp(12))
                 addView(label(title, 24f).apply { setTypeface(null, Typeface.BOLD) })
                 addView(label(subtitle, 13f, Color.LTGRAY))
-                addView(pill("▶  Play", true, onPlay), LinearLayout.LayoutParams(dp(120), dp(44)))
+                addView(pill(if (unfinished(item)) "▶  Resume" else "▶  Play", true, onPlay), LinearLayout.LayoutParams(dp(136), dp(44)).apply { topMargin = dp(8) })
             }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
     }
@@ -567,7 +581,7 @@ internal class LocalLibraryBrowser(
             addView(pill("Favorites", false) { savedCollection("favorites", ::home) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
             addView(pill("Watchlist", false) { savedCollection("watchlist", ::home) }, LinearLayout.LayoutParams(0, dp(44), 1f))
         })
-        fun rail(title: String, group: List<Entry>, more: () -> Unit, select: (Entry) -> Unit, series: Boolean = false) {
+        fun rail(title: String, group: List<Entry>, more: () -> Unit, select: (Entry) -> Unit, series: Boolean = false, landscape: Boolean = false) {
             if (group.isEmpty()) return
             dashboard.addView(label("$title  ›", 20f).apply {
                 setTypeface(null, Typeface.BOLD)
@@ -578,7 +592,9 @@ internal class LocalLibraryBrowser(
                 isHorizontalScrollBarEnabled = false
                 addView(LinearLayout(dialog.context).apply {
                     group.take(12).forEach { entry ->
-                        val holder = MediaCard(true, false)
+                        val width = if (landscape) 220 else 140
+                        val holder = MediaCard(true, false, width, landscape)
+                        holder.bindBadge(if (series) null else if (entry.episode != null) "S${entry.episode.season} E${entry.episode.episode}" else movieName(entry.media).quality)
                         holder.title.text = if (series) entry.episode?.show ?: entry.media.title else entryLabel(entry)
                         holder.duration.visibility = View.GONE
                         holder.progressBar.visibility = if (!series && unfinished(entry.media)) View.VISIBLE else View.GONE
@@ -586,12 +602,12 @@ internal class LocalLibraryBrowser(
                         loadArtwork(entry.media, holder.image, holder.fallback, series)
                         holder.outer.setOnClickListener { select(entry) }
                         holder.outer.setOnLongClickListener { actions(entry.media); true }
-                        addView(holder.outer, LinearLayout.LayoutParams(dp(140), -2).apply { marginEnd = dp(8) })
+                        addView(holder.outer, LinearLayout.LayoutParams(dp(width), -2).apply { marginEnd = dp(8) })
                     }
                 })
             })
         }
-        rail("Continue watching", resumable, ::continueWatching, ::playEpisodeQueue)
+        rail("Continue watching", resumable, ::continueWatching, ::playEpisodeQueue, landscape = true)
         rail("Movies", movies, ::other, { entry -> versions(groupedMovies.first { it.first() == entry }, ::home) })
         rail("TV shows", shows.toSortedMap().values.map { it.first() }, ::allShows,
             { entry -> entry.episode?.let { seasons(it.show.lowercase(Locale.ROOT)) } }, true)
