@@ -172,55 +172,26 @@ internal class LocalLibraryBrowser(
             override fun getItem(position: Int) = labels[visible[position]]
             override fun getItemId(position: Int) = visible[position].toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val outer = LinearLayout(dialog.context).apply { setPadding(0, dp(4), 0, dp(4)); orientation = LinearLayout.VERTICAL }
-                val card = LinearLayout(dialog.context).apply {
-                    orientation = if (posters) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = surface(Color.rgb(22,24,32), 16)
-                    clipToOutline = true
-                    setPadding(dp(4), dp(4), dp(4), dp(4))
-                }
+                val holder = (convertView?.tag as? MediaCard)?.takeIf { it.posters == posters && it.hasOptions == (options != null) }
+                    ?: MediaCard(posters, options != null)
                 val itemIndex = visible[position]
                 val item = media.getOrNull(itemIndex)
-                val art = FrameLayout(dialog.context).apply {
-                    background = surface(Color.rgb(49,49,62))
-                    clipToOutline = true
-                }
-                val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-                art.addView(image, FrameLayout.LayoutParams(-1, -1))
-                val fallback = label(if (options != null) "▶" else "TV", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }
-                art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
-                if (item != null && options != null && unfinished(item)) {
-                    art.addView(ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
-                        max = 1000
-                        progress = this@LocalLibraryBrowser.progress(item)
-                        progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
-                        contentDescription = "Playback progress ${progress / 10}%"
-                    }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
-                }
-                card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp((context.resources.configuration.screenWidthDp / list.numColumns.coerceAtLeast(2) - 20).coerceIn(100, 220) * 3 / 2)) else LinearLayout.LayoutParams(dp(112), dp(68)))
-                loadArtwork(item, image, fallback, series = posters && options == null)
-                val titleView = label(getItem(position), 15f).apply {
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                }
-                val details = LinearLayout(dialog.context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(titleView)
-                    if (item != null && options != null && item.length > 0) {
-                        val minutes = item.length / 60_000
-                        val duration = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
-                        addView(label(duration, 12f, Color.LTGRAY).apply { setPadding(dp(8), 0, dp(8), dp(6)) })
-                    }
-                }
-                card.addView(details, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
-                if (options != null) card.addView(label(if (posters) "More options  ⋯" else "⋮", if (posters) 13f else 24f).apply {
-                    gravity = Gravity.CENTER
-                    contentDescription = "Playback options"
-                    setOnClickListener { options.invoke(itemIndex) }
-                }, if (posters) LinearLayout.LayoutParams(-1, dp(40)) else LinearLayout.LayoutParams(dp(40), dp(48)))
-                outer.addView(card, LinearLayout.LayoutParams(-1, -2))
-                return outer
+                holder.title.text = getItem(position)
+                holder.image.animate().cancel()
+                holder.image.alpha = 1f
+                holder.image.setImageDrawable(null)
+                holder.image.tag = null
+                holder.fallback.visibility = View.VISIBLE
+                val hasProgress = item != null && options != null && unfinished(item)
+                holder.progressBar.visibility = if (hasProgress) View.VISIBLE else View.GONE
+                holder.progressBar.progress = if (item != null && hasProgress) progress(item) else 0
+                holder.progressBar.contentDescription = "Playback progress ${holder.progressBar.progress / 10}%"
+                val minutes = (item?.length ?: 0L) / 60_000
+                holder.duration.visibility = if (item != null && options != null && item.length > 0) View.VISIBLE else View.GONE
+                holder.duration.text = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
+                holder.optionsButton.setOnClickListener(if (options == null) null else View.OnClickListener { options.invoke(itemIndex) })
+                loadArtwork(item, holder.image, holder.fallback, series = posters && options == null)
+                return holder.outer
             }
         }
         list.adapter = adapter
@@ -248,6 +219,42 @@ internal class LocalLibraryBrowser(
         if (labels.isEmpty()) heading.addView(label("No videos found in this section", 16f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(24), dp(16), dp(24)) })
     }
 
+    private inner class MediaCard(val posters: Boolean, val hasOptions: Boolean) {
+        val outer = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+        val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        val fallback = label(if (hasOptions) "▶" else "TV", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER }
+        val progressBar = ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
+        }
+        val title = label("", 15f).apply { setTypeface(null, Typeface.BOLD); setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        val duration = label("", 12f, Color.LTGRAY).apply { setPadding(dp(8), 0, dp(8), dp(6)) }
+        val optionsButton = label(if (posters) "More options  ⋯" else "⋮", if (posters) 13f else 24f).apply {
+            gravity = Gravity.CENTER; contentDescription = "Playback options"
+        }
+        init {
+            val card = LinearLayout(dialog.context).apply {
+                orientation = if (posters) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = surface(Color.rgb(22,24,32), 16)
+                clipToOutline = true
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+            val art = FrameLayout(dialog.context).apply {
+                background = surface(Color.rgb(49,49,62)); clipToOutline = true
+                addView(image, FrameLayout.LayoutParams(-1, -1))
+                addView(fallback, FrameLayout.LayoutParams(-1, -1))
+                addView(progressBar, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
+            }
+            card.addView(art, if (posters) LinearLayout.LayoutParams(-1, dp((context.resources.configuration.screenWidthDp / list.numColumns.coerceAtLeast(2) - 20).coerceIn(100, 220) * 3 / 2)) else LinearLayout.LayoutParams(dp(112), dp(68)))
+            val details = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(duration) }
+            card.addView(details, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
+            if (hasOptions) card.addView(optionsButton, if (posters) LinearLayout.LayoutParams(-1, dp(40)) else LinearLayout.LayoutParams(dp(40), dp(48)))
+            outer.addView(card, LinearLayout.LayoutParams(-1, -2))
+            outer.tag = this
+        }
+    }
+
     private val artworkCache = object : android.util.LruCache<String, android.graphics.Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
     }
@@ -267,6 +274,7 @@ internal class LocalLibraryBrowser(
     private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View, series: Boolean = false) {
         if (item == null || artworkLoader.isShutdown) return
         val key = item.uri.toString() + if (series) "#series" else "#video"
+        image.tag = key
         fun display(bitmap: android.graphics.Bitmap) {
             image.setImageBitmap(bitmap)
             fallback.visibility = View.GONE
@@ -325,7 +333,7 @@ internal class LocalLibraryBrowser(
                     artworkCache.put(key, bitmap)
                     targets.forEach { target ->
                         val view = target.image.get() ?: return@forEach
-                        if (!view.isAttachedToWindow) return@forEach
+                        if (view.tag != key) return@forEach
                         view.setImageBitmap(bitmap)
                         target.fallback.get()?.visibility = View.GONE
                         view.alpha = 0f
