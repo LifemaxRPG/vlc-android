@@ -38,7 +38,7 @@ internal class LocalLibraryBrowser(
     private val videoExtension = Regex("""\.(mkv|mp4|avi|mov|webm|m4v|ts|wmv|mpg|mpeg)$""", RegexOption.IGNORE_CASE)
     private val releaseMarker = Regex("""(?i)(?:^|[\s._\-\[(])(2160p|1080p|720p|480p|4k|bluray|blu-ray|web[- .]?dl|webrip|hdtv|brrip|dvdrip|x26[45]|h26[45]|hevc|av1)(?=$|[\s._\-\])])""")
     private val yearSuffix = Regex("""(?:\s+|\s*\()((?:19|20)\d{2})\)?$""")
-    private val qualityMarker = Regex("""(?i)\b(2160p|1080p|720p|480p|4k)\b""")
+    private val qualityMarker = Regex("""(?i)(?<![a-z0-9])(2160p|1080p|720p|480p|4k)(?![a-z0-9])""")
     private val movieNames = mutableMapOf<String, MovieName>()
     private fun movieName(media: MediaWrapper): MovieName = movieNames.getOrPut(media.uri.toString()) {
         val raw = media.title.ifBlank { media.uri.path.orEmpty().substringAfterLast('/') }
@@ -242,6 +242,7 @@ internal class LocalLibraryBrowser(
         val restored = searchPositions.get(screenKey)
         back = previous
         list.visibility = View.VISIBLE
+        list.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         rails.layoutParams = LinearLayout.LayoutParams(-1, -2)
         list.numColumns = if (posters) (context.resources.configuration.screenWidthDp / 155).coerceIn(2, 6) else 1
         heading.removeAllViews()
@@ -621,8 +622,10 @@ internal class LocalLibraryBrowser(
     }
 
     private fun unfinished(media: MediaWrapper): Boolean =
-        viewingOverride(media) == null && media.time >= 30_000L && progress(media) in 1..949 &&
-            media.uri.toString() !in savedUris("hidden_resume")
+        viewingOverride(media) == null && media.time >= 30_000L && progress(media) in 1..949
+
+    private fun visibleResume(media: MediaWrapper): Boolean =
+        unfinished(media) && media.uri.toString() !in savedUris("hidden_resume")
 
     // Use VLC's native playlist so completion advances without a second player.
     private fun playEpisodeQueue(entry: Entry) {
@@ -646,8 +649,21 @@ internal class LocalLibraryBrowser(
         }
     }
 
+    private fun hiddenResumeTitles() {
+        val group = entries.filter { it.media.uri.toString() in savedUris("hidden_resume") }
+        screen("Hidden Continue Watching", ::home, group.map { entryLabel(it) }, { index ->
+            val media = group[index].media
+            AlertDialog.Builder(dialog.context).setTitle(entryLabel(group[index]))
+                .setMessage("Restore this title to automatic Continue Watching eligibility?")
+                .setPositiveButton("Restore") { _, _ ->
+                    if (media.uri.toString() in savedUris("hidden_resume")) toggleSaved("hidden_resume", media)
+                    hiddenResumeTitles()
+                }.setNegativeButton("Cancel", null).show()
+        }, media = group.map { it.media })
+    }
+
     private fun continueWatching() {
-        val group = entries.filter { unfinished(it.media) }
+        val group = entries.filter { visibleResume(it.media) }
             .sortedBy { it.media.title.lowercase(Locale.ROOT) }
         screen("Continue watching", ::home, group.map {
             val episode = it.episode
@@ -698,7 +714,7 @@ internal class LocalLibraryBrowser(
     private fun matchesFilter(group: List<Entry>, filter: MovieFilter): Boolean = when (filter) {
         MovieFilter.ALL -> true
         MovieFilter.UNWATCHED -> group.all { unwatched(it.media) }
-        MovieFilter.IN_PROGRESS -> group.any { unfinished(it.media) }
+        MovieFilter.IN_PROGRESS -> group.none { completed(it.media) } && group.any { unfinished(it.media) }
         MovieFilter.COMPLETED -> group.any { completed(it.media) }
     }
     private fun modified(media: MediaWrapper): Long =
@@ -751,7 +767,7 @@ internal class LocalLibraryBrowser(
         rails.addView(scroll, LinearLayout.LayoutParams(-1, -1))
         val groupedMovies = movieGroups()
         val movies = groupedMovies.map { it.first() }
-        val resumable = entries.filter { unfinished(it.media) }
+        val resumable = entries.filter { visibleResume(it.media) }
         val featured = resumable.firstOrNull() ?: movies.maxByOrNull { it.media.length }
         if (featured != null) dashboard.addView(hero(featured.media, featured.episode?.show ?: movieLabel(featured.media),
             if (unfinished(featured.media)) "Continue watching" else "Featured from your library") {
@@ -808,6 +824,7 @@ internal class LocalLibraryBrowser(
                 { if (it.episode == null) movieDetails(it.media, ::home) else playEpisodeQueue(it) })
         }
         if (entries.isEmpty()) dashboard.addView(label("Your library is empty. Add local videos to get started.", 16f, Color.LTGRAY))
+        if (savedUris("hidden_resume").isNotEmpty()) dashboard.addView(pill("Manage hidden Continue Watching titles", false) { hiddenResumeTitles() }, LinearLayout.LayoutParams(-1, dp(48)))
         dashboard.addView(pill("＋ Add / manage media", false) { manageMedia(false) },
             LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(16) })
     }
@@ -1039,7 +1056,9 @@ internal class LocalLibraryBrowser(
 
     private fun movieDetails(movie: MediaWrapper, previous: () -> Unit = ::other) {
         val folder = movie.uri.path.orEmpty().substringBeforeLast('/', "")
-        val related = entries.asSequence().filter { it.episode == null && it.media.uri != movie.uri }
+        val currentName = movieName(movie)
+        val related = entries.asSequence().filter { it.episode == null && it.media.uri != movie.uri &&
+            !(currentName.year != null && movieName(it.media).key == currentName.key) }
             .sortedWith(compareByDescending<Entry> {
                 folder.isNotEmpty() && it.media.uri.path.orEmpty().substringBeforeLast('/', "") == folder
             }.thenBy { it.media.title.lowercase(Locale.ROOT) }).take(12).toList()
@@ -1095,7 +1114,26 @@ internal class LocalLibraryBrowser(
                 setTypeface(null, Typeface.BOLD); setPadding(0, dp(12), 0, dp(4))
             })
         }
-        rails.addView(panel)
+        // One scrolling detail page avoids fixed controls consuming the entire viewport.
+        list.adapter = null
+        list.visibility = View.GONE
+        rails.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        val body = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(panel)
+        related.forEach { entry ->
+            val holder = MediaCard(false, true)
+            holder.title.text = movieLabel(entry.media)
+            holder.duration.text = "${entry.media.length.coerceAtLeast(0L) / 60_000}m"
+            holder.progressBar.visibility = if (unfinished(entry.media)) View.VISIBLE else View.GONE
+            holder.progressBar.progress = progress(entry.media)
+            holder.bindBadge(movieName(entry.media).quality)
+            loadArtwork(entry.media, holder.image, holder.fallback)
+            holder.outer.setOnClickListener { movieDetails(entry.media, previous) }
+            holder.optionsButton.setOnClickListener { actions(entry.media) }
+            body.addView(holder.outer, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), 0) })
+        }
+        rails.addView(ScrollView(dialog.context).apply { addView(body); isFillViewport = true }, LinearLayout.LayoutParams(-1, -1))
+        rememberScreen = null
     }
 
     private fun other() {
