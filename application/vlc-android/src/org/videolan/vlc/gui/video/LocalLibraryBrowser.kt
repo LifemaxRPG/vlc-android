@@ -641,10 +641,55 @@ internal class LocalLibraryBrowser(
         }, LinearLayout.LayoutParams(-1, dp(180)).apply { setMargins(dp(12), dp(4), dp(12), dp(12)) })
     }
 
+    private fun movieDetails(movie: MediaWrapper, previous: () -> Unit = ::other) {
+        val folder = movie.uri.path.orEmpty().substringBeforeLast('/', "")
+        val related = entries.asSequence().filter { it.episode == null && it.media.uri != movie.uri }
+            .sortedWith(compareByDescending<Entry> {
+                folder.isNotEmpty() && it.media.uri.path.orEmpty().substringBeforeLast('/', "") == folder
+            }.thenBy { it.media.title.lowercase(Locale.ROOT) }).take(12).toList()
+        screen(movie.title, previous, related.map { it.media.title },
+            { movieDetails(related[it].media, previous) }, { actions(related[it].media) },
+            posters = true, media = related.map { it.media })
+        // Details are not a search page; reserve the grid for related local titles.
+        for (i in heading.childCount - 1 downTo 0) {
+            val child = heading.getChildAt(i)
+            if (child is EditText || (related.isEmpty() && i >= 2)) heading.removeViewAt(i)
+        }
+        val minutes = movie.length.coerceAtLeast(0L) / 60_000
+        val duration = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
+        val subtitle = listOfNotNull(if (movie.length > 0) duration else null,
+            if (unfinished(movie)) "${progress(movie) / 10}% watched" else null, "Local video").joinToString("  •  ")
+        fun launch(fromStart: Boolean, audio: Boolean) {
+            dialog.dismiss()
+            play(movie, fromStart, audio)
+        }
+        val panel = LinearLayout(dialog.context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+            addView(hero(movie, movie.title, subtitle) { launch(false, false) },
+                LinearLayout.LayoutParams(-1, dp(if (context.resources.configuration.screenHeightDp >= 700) 220 else 120)))
+            if (unfinished(movie)) addView(ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 1000
+                progress = this@LocalLibraryBrowser.progress(movie)
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
+                contentDescription = "${progress / 10}% watched"
+            }, LinearLayout.LayoutParams(-1, dp(8)))
+            addView(LinearLayout(dialog.context).apply {
+                addView(pill("Restart", false) { launch(true, false) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
+                addView(pill("Audio", false) { launch(false, true) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
+                addView(pill("More", false) { actions(movie) }, LinearLayout.LayoutParams(0, dp(44), 1f))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            if (related.isNotEmpty()) addView(label("More from your library", 18f).apply {
+                setTypeface(null, Typeface.BOLD); setPadding(0, dp(12), 0, dp(4))
+            })
+        }
+        rails.addView(panel)
+    }
+
     private fun other() {
         val group = entries.filter { it.episode == null }.sortedBy { it.media.title.lowercase(Locale.ROOT) }
         screen("Movies & videos", null, group.map { it.media.title },
-            { dialog.dismiss(); play(group[it].media, false, false) }, { actions(group[it].media) },
+            { movieDetails(group[it].media) }, { actions(group[it].media) },
             posters = true, media = group.map { it.media })
         navigation(true)
         featuredMovie(group)
