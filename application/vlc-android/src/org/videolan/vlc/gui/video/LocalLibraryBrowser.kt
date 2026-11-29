@@ -184,6 +184,7 @@ internal class LocalLibraryBrowser(
 
     private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null, posters: Boolean = false, media: List<MediaWrapper> = emptyList()) {
         back = previous
+        list.visibility = View.VISIBLE
         list.numColumns = if (posters) (context.resources.configuration.screenWidthDp / 155).coerceIn(2, 6) else 1
         heading.removeAllViews()
         rails.removeAllViews()
@@ -441,55 +442,87 @@ internal class LocalLibraryBrowser(
     }
 
     private fun home() {
-        val keys = shows.keys.sorted()
-        screen("Your library", null, keys.map { key ->
-            val group = shows.getValue(key)
-            "${group.first().episode!!.show}  ·  ${group.map { it.episode!!.season }.distinct().size} seasons"
-        }, { position ->
-            seasons(keys[position])
-        }, posters = true, media = keys.map { shows.getValue(it).first().media })
-        navigation(false)
-        val resumable = entries.filter { unfinished(it.media) }.take(12)
-        if (resumable.isNotEmpty() && context.resources.configuration.screenHeightDp >= 600) {
-            rails.addView(label("Continue watching", 20f).apply {
+        back = null
+        heading.removeAllViews()
+        rails.removeAllViews()
+        list.adapter = null
+        list.visibility = View.GONE
+        val toolbar = LinearLayout(dialog.context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(label("SUPER VIDEO", 22f, Color.rgb(255,156,64)).apply {
                 setTypeface(null, Typeface.BOLD)
-                setPadding(dp(16), dp(6), dp(16), dp(6))
-                setOnClickListener { continueWatching() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(pill("Classic VLC", false) { dialog.dismiss() })
+        }
+        heading.addView(toolbar)
+        val scroll = ScrollView(dialog.context).apply { isFillViewport = true }
+        val dashboard = LinearLayout(dialog.context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(20))
+        }
+        scroll.addView(dashboard)
+        rails.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        val movies = entries.filter { it.episode == null }.sortedBy { it.media.title.lowercase(Locale.ROOT) }
+        val resumable = entries.filter { unfinished(it.media) }
+        val featured = resumable.firstOrNull() ?: movies.maxByOrNull { it.media.length }
+        if (featured != null) dashboard.addView(hero(featured.media, featured.episode?.show ?: featured.media.title,
+            if (unfinished(featured.media)) "Continue watching" else "Featured from your library") {
+            playEpisodeQueue(featured)
+        }, LinearLayout.LayoutParams(-1, dp(200)))
+        dashboard.addView(LinearLayout(dialog.context).apply {
+            setPadding(0, dp(12), 0, dp(8))
+            addView(pill("Movies", false) { other() }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+            addView(pill("TV shows", false) { allShows() }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        })
+        dashboard.addView(LinearLayout(dialog.context).apply {
+            addView(pill("Favorites", false) { savedCollection("favorites", ::home) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+            addView(pill("Watchlist", false) { savedCollection("watchlist", ::home) }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        })
+        fun rail(title: String, group: List<Entry>, more: () -> Unit, select: (Entry) -> Unit, series: Boolean = false) {
+            if (group.isEmpty()) return
+            dashboard.addView(label("$title  ›", 20f).apply {
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(18), 0, dp(8))
+                setOnClickListener { more() }
             })
-            rails.addView(HorizontalScrollView(dialog.context).apply {
+            dashboard.addView(HorizontalScrollView(dialog.context).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(LinearLayout(dialog.context).apply {
-                    setPadding(dp(12), 0, dp(12), dp(8))
-                    resumable.forEach { entry ->
-                        addView(LinearLayout(dialog.context).apply {
-                            orientation = LinearLayout.VERTICAL
-                            setPadding(dp(4), 0, dp(4), 0)
-                            val art = FrameLayout(dialog.context).apply {
-                                background = surface(Color.rgb(49,49,62))
-                                clipToOutline = true
-                            }
-                            val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-                            val fallback = label("▶", 24f).apply { gravity = Gravity.CENTER }
-                            art.addView(image, FrameLayout.LayoutParams(-1, -1))
-                            art.addView(fallback, FrameLayout.LayoutParams(-1, -1))
-                            art.addView(ProgressBar(dialog.context, null, android.R.attr.progressBarStyleHorizontal).apply {
-                                max = 1000
-                                progress = this@LocalLibraryBrowser.progress(entry.media)
-                                progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(255,156,64))
-                            }, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
-                            loadArtwork(entry.media, image, fallback)
-                            addView(art, LinearLayout.LayoutParams(-1, dp(88)))
-                            addView(label(entry.episode?.show ?: entry.media.title, 13f))
-                            setOnClickListener { playEpisodeQueue(entry) }
-                            setOnLongClickListener { actions(entry.media); true }
-                        }, LinearLayout.LayoutParams(dp(164), -2))
+                    group.take(12).forEach { entry ->
+                        val holder = MediaCard(true, false)
+                        holder.title.text = if (series) entry.episode?.show ?: entry.media.title else entry.media.title
+                        holder.duration.visibility = View.GONE
+                        holder.progressBar.visibility = if (!series && unfinished(entry.media)) View.VISIBLE else View.GONE
+                        holder.progressBar.progress = progress(entry.media)
+                        loadArtwork(entry.media, holder.image, holder.fallback, series)
+                        holder.outer.setOnClickListener { select(entry) }
+                        holder.outer.setOnLongClickListener { actions(entry.media); true }
+                        addView(holder.outer, LinearLayout.LayoutParams(dp(140), -2).apply { marginEnd = dp(8) })
                     }
                 })
             })
-        } else if (resumable.isNotEmpty()) heading.addView(Button(dialog.context).apply {
-            text = "Continue watching"
-            setOnClickListener { continueWatching() }
-        }, 3)
+        }
+        rail("Continue watching", resumable, ::continueWatching, ::playEpisodeQueue)
+        rail("Movies", movies, ::other, { movieDetails(it.media, ::home) })
+        rail("TV shows", shows.toSortedMap().values.map { it.first() }, ::allShows,
+            { entry -> entry.episode?.let { seasons(it.show.lowercase(Locale.ROOT)) } }, true)
+        for ((key, title) in listOf("favorites" to "Favorites", "watchlist" to "Watchlist")) {
+            val saved = savedUris(key)
+            rail(title, entries.filter { it.media.uri.toString() in saved }, { savedCollection(key, ::home) },
+                { if (it.episode == null) movieDetails(it.media, ::home) else playEpisodeQueue(it) })
+        }
+        if (entries.isEmpty()) dashboard.addView(label("Your library is empty. Add local videos to get started.", 16f, Color.LTGRAY))
+        dashboard.addView(pill("＋ Add / manage media", false) { manageMedia(false) },
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(16) })
+    }
+
+    private fun allShows() {
+        val keys = shows.keys.sorted()
+        screen("TV shows", ::home, keys.map { key ->
+            val group = shows.getValue(key)
+            "${group.first().episode!!.show} · ${group.map { it.episode!!.season }.distinct().size} seasons"
+        }, { seasons(keys[it]) }, posters = true, media = keys.map { shows.getValue(it).first().media })
     }
 
     private fun navigation(videosSelected: Boolean) {
