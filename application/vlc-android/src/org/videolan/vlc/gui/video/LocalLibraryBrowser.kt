@@ -577,26 +577,30 @@ internal class LocalLibraryBrowser(
         val results = org.json.JSONArray(String(bytes("https://api.tvmaze.com/search/shows?q=$query", 512 * 1024), Charsets.UTF_8))
         val matches = (0 until results.length()).mapNotNull { results.optJSONObject(it)?.optJSONObject("show") }
             .filter { canonicalShow(it.optString("name")).equals(show, true) }
-        if (matches.size != 1) return null
-        val url = matches.first().optJSONObject("image")?.optString("medium") ?: return null
+        // Revivals can share an exact title; prefer the original series with artwork.
+        val selected = matches.filter { it.optJSONObject("image")?.optString("medium").orEmpty().isNotBlank() }
+            .minByOrNull { it.optString("premiered").takeIf { date -> date.length == 10 } ?: "9999-99-99" } ?: return null
+        val url = selected.optJSONObject("image")?.optString("medium") ?: return null
         val uri = android.net.Uri.parse(url)
         if (uri.scheme != "https" || uri.host != "static.tvmaze.com") return null
         val data = bytes(url, 2 * 1024 * 1024)
         return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)
     }
 
+    private val posterRetryAfter = mutableMapOf<String, Long>()
+
     private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View, series: Boolean = false) {
         if (item == null || artworkLoader.isShutdown) return
         val show = if (series) entries.firstOrNull { it.media.uri == item.uri }?.episode?.show else null
         val online = show != null && libraryPreferences.getBoolean("online_posters", false)
-        val key = item.uri.toString() + if (online) "#online-series-v1" else if (series) "#series" else "#video"
+        val key = if (online && show != null) "poster-v2:" + show.lowercase(Locale.ROOT) else item.uri.toString() + if (series) "#series" else "#video"
         image.tag = key
         fun display(bitmap: android.graphics.Bitmap) {
             image.setImageBitmap(bitmap)
             fallback.visibility = View.GONE
         }
         artworkCache.get(key)?.let { display(it); return }
-        if (unavailableArtwork.get(key) == true) return
+        if (!online && unavailableArtwork.get(key) == true) return
         val target = ArtworkTarget(java.lang.ref.WeakReference(image), java.lang.ref.WeakReference(fallback))
         pendingArtwork[key]?.let { targets ->
             targets.removeAll { it.image.get() == null }
@@ -606,6 +610,7 @@ internal class LocalLibraryBrowser(
         pendingArtwork[key] = mutableListOf(target)
         artworkLoader.execute {
             if (Thread.currentThread().isInterrupted) return@execute
+            var authentic = !online
             val bitmap = artworkCache.get(key) ?: runCatching {
                 val artwork = item.artworkMrl?.takeIf { it.isNotBlank() }
                 val local = artwork?.let {
@@ -616,11 +621,27 @@ internal class LocalLibraryBrowser(
                         else -> null
                     }
                 }
-                val sources = (sidecars(item, series) + listOfNotNull(local)).distinct()
-                val disk = runCatching { artworkDiskFile(item, key, sources) }.getOrNull()
+                val explicit = sidecars(item, series)
+                val sources = (explicit + listOfNotNull(local)).distinct()
+                if (online && show != null) {
+                    val posterFile = java.io.File(artworkDirectory, java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) } + ".jpg")
+                    val poster = readDiskArtwork(posterFile) ?: explicit.asSequence().mapNotNull { decodeArtwork(it) }.firstOrNull()
+                        ?: if (android.os.SystemClock.elapsedRealtime() >= (posterRetryAfter[key] ?: 0L)) {
+                            runCatching { onlineSeriesPoster(show) }.getOrNull().also {
+                                if (it == null) posterRetryAfter[key] = android.os.SystemClock.elapsedRealtime() + 60_000L
+                                else posterRetryAfter.remove(key)
+                            }
+                        } else null
+                    if (poster != null) {
+                        authentic = true
+                        writeDiskArtwork(posterFile, poster)
+                        return@runCatching poster
+                    }
+                }
+                val disk = runCatching { artworkDiskFile(item, item.uri.toString() + if (series) "#series" else "#video", sources) }.getOrNull()
                 val stored = disk?.let { runCatching { readDiskArtwork(it) }.getOrNull() }
                 stored ?: (sources.asSequence().mapNotNull { decodeArtwork(it) }.firstOrNull()
-                    ?: (if (online && show != null) runCatching { onlineSeriesPoster(show) }.getOrNull() else null)
                     ?: extractArtwork(item))?.also { generated ->
                     if (disk != null) writeDiskArtwork(disk, generated)
                 }
@@ -629,9 +650,9 @@ internal class LocalLibraryBrowser(
                 val targets = pendingArtwork.remove(key).orEmpty()
                 if (!dialog.isShowing || artworkLoader.isShutdown) return@post
                 if (bitmap == null) {
-                    unavailableArtwork.put(key, true)
+                    if (!online) unavailableArtwork.put(key, true)
                 } else {
-                    artworkCache.put(key, bitmap)
+                    if (authentic) artworkCache.put(key, bitmap)
                     targets.forEach { target ->
                         val view = target.image.get() ?: return@forEach
                         if (view.tag != key) return@forEach
