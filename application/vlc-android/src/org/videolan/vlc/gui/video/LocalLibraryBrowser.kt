@@ -362,15 +362,69 @@ internal class LocalLibraryBrowser(
     }
 
     // Conventional local media-server sidecars; never send library names to a remote service.
-    private fun sidecar(item: MediaWrapper, series: Boolean): String? {
-        if (item.uri.scheme != "file") return null
-        val file = item.uri.path?.let { java.io.File(it) } ?: return null
-        val parent = file.parentFile ?: return null
-        val folders = if (series) listOfNotNull(parent, parent.parentFile) else listOf(parent)
-        val names = if (series) listOf("poster.jpg", "poster.png", "folder.jpg", "folder.png")
-            else listOf(file.nameWithoutExtension + ".jpg", file.nameWithoutExtension + ".png")
-        return folders.asSequence().flatMap { folder -> names.asSequence().map { java.io.File(folder, it) } }
-            .firstOrNull { it.isFile && it.canRead() }?.absolutePath
+    private fun sidecars(item: MediaWrapper, series: Boolean): List<String> {
+        if (item.uri.scheme != "file") return emptyList()
+        val file = item.uri.path?.let { java.io.File(it) } ?: return emptyList()
+        val parent = file.parentFile ?: return emptyList()
+        val extensions = listOf("jpg", "jpeg", "png", "webp")
+        val generic = listOf("poster", "folder", "cover")
+        val named = listOf(file.nameWithoutExtension + "-poster", file.nameWithoutExtension)
+        val candidates = if (series) {
+            listOfNotNull(parent, parent.parentFile).flatMap { folder ->
+                generic.flatMap { name -> extensions.map { java.io.File(folder, "$name.$it") } }
+            }
+        } else {
+            val names = named + if (parent.name.equals(file.nameWithoutExtension, true)) generic else emptyList()
+            names.flatMap { name -> extensions.map { java.io.File(parent, "$name.$it") } }
+        }
+        return candidates.filter { it.isFile && it.canRead() }.map { it.absolutePath }.distinct()
+    }
+
+    private fun decodeArtwork(file: String): android.graphics.Bitmap? = runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 1 }
+        while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize > 640)
+            opts.inSampleSize *= 2
+        android.graphics.BitmapFactory.decodeFile(file, opts)
+    }.getOrNull()
+
+    // Reject nearly black intro/fade frames using a tiny sampling grid.
+    private fun usableFrame(bitmap: android.graphics.Bitmap): Boolean {
+        if (bitmap.width < 8 || bitmap.height < 8) return false
+        var bright = 0
+        for (y in 1..8) for (x in 1..8) {
+            val pixel = bitmap.getPixel(x * (bitmap.width - 1) / 9, y * (bitmap.height - 1) / 9)
+            if (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel) > 75) bright++
+        }
+        return bright >= 8
+    }
+
+    private fun extractArtwork(item: MediaWrapper): android.graphics.Bitmap? {
+        if (item.uri.scheme !in listOf("file", "content")) return null
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, item.uri)
+            if (android.os.Build.VERSION.SDK_INT < 27) return null
+            val duration = item.length.coerceIn(0L, Long.MAX_VALUE / 1000)
+            var fallback: android.graphics.Bitmap? = null
+            for (divisor in listOf(3L, 5L, 2L)) {
+                if (Thread.currentThread().isInterrupted) { fallback?.recycle(); return null }
+                val frame = runCatching {
+                    retriever.getScaledFrameAtTime(duration / divisor * 1000,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360)
+                }.getOrNull() ?: continue
+                if (usableFrame(frame)) {
+                    fallback?.recycle()
+                    return frame
+                }
+                if (fallback == null) fallback = frame else frame.recycle()
+            }
+            return fallback
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View, series: Boolean = false) {
@@ -393,7 +447,6 @@ internal class LocalLibraryBrowser(
         artworkLoader.execute {
             if (Thread.currentThread().isInterrupted) return@execute
             val bitmap = artworkCache.get(key) ?: runCatching {
-                val videoUri = item.uri
                 val artwork = item.artworkMrl?.takeIf { it.isNotBlank() }
                 val local = artwork?.let {
                     val uri = android.net.Uri.parse(it)
@@ -403,28 +456,9 @@ internal class LocalLibraryBrowser(
                         else -> null
                     }
                 }
-                val cached = (sidecar(item, series) ?: local)?.let { file ->
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(file, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
-                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 1 }
-                        while (maxOf(bounds.outWidth, bounds.outHeight) / opts.inSampleSize > 640)
-                            opts.inSampleSize *= 2
-                        android.graphics.BitmapFactory.decodeFile(file, opts)
-                    }
-                }
-                cached ?: if (videoUri.scheme in listOf("file", "content")) {
-                    val retriever = android.media.MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(context, videoUri)
-                        val timestamp = (item.length.coerceAtLeast(0L) / 3).coerceAtMost(Long.MAX_VALUE / 1000) * 1000
-                        if (android.os.Build.VERSION.SDK_INT >= 27)
-                            retriever.getScaledFrameAtTime(timestamp, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360)
-                        else null
-                    } finally {
-                        retriever.release()
-                    }
-                } else null
+                (sidecars(item, series) + listOfNotNull(local)).asSequence()
+                    .distinct().mapNotNull { decodeArtwork(it) }.firstOrNull()
+                    ?: extractArtwork(item)
             }.getOrNull()
             if (!Thread.currentThread().isInterrupted) artworkHandler.post {
                 val targets = pendingArtwork.remove(key).orEmpty()
