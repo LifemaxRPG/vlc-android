@@ -427,6 +427,61 @@ internal class LocalLibraryBrowser(
         }
     }
 
+    // Persistent cache is disposable, private to the app, and never stores original media.
+    private val artworkDirectory get() = java.io.File(context.cacheDir, "super-video-art-v1")
+    private fun artworkDiskFile(item: MediaWrapper, key: String, sources: List<String>): java.io.File {
+        val fingerprint = buildString {
+            append(key).append('|').append(item.length)
+            if (item.uri.scheme == "file") item.uri.path?.let {
+                val file = java.io.File(it)
+                append('|').append(file.length()).append('|').append(file.lastModified())
+            }
+            sources.forEach {
+                val file = java.io.File(it)
+                append('|').append(it).append('|').append(file.length()).append('|').append(file.lastModified())
+            }
+        }
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fingerprint.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+        return java.io.File(artworkDirectory, "$hash.jpg")
+    }
+
+    private fun readDiskArtwork(file: java.io.File): android.graphics.Bitmap? {
+        if (!file.isFile) return null
+        val bitmap = decodeArtwork(file.absolutePath)
+        if (bitmap == null) file.delete() else file.setLastModified(System.currentTimeMillis())
+        return bitmap
+    }
+
+    private fun trimDiskArtwork() {
+        val files = artworkDirectory.listFiles()?.filter { it.isFile && it.extension == "jpg" }
+            ?.sortedBy { it.lastModified() } ?: return
+        var bytes = files.sumOf { it.length() }
+        var count = files.size
+        for (file in files) {
+            if (bytes <= 64L * 1024 * 1024 && count <= 1500) break
+            val length = file.length()
+            if (file.delete()) { bytes -= length; count-- }
+        }
+    }
+
+    private fun writeDiskArtwork(file: java.io.File, bitmap: android.graphics.Bitmap) {
+        runCatching {
+            if (Thread.currentThread().isInterrupted) return@runCatching
+            if (!artworkDirectory.isDirectory && !artworkDirectory.mkdirs()) return@runCatching
+            val temp = java.io.File.createTempFile("art-", ".tmp", artworkDirectory)
+            try {
+                val written = temp.outputStream().buffered().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it)
+                }
+                if (written && !Thread.currentThread().isInterrupted && temp.renameTo(file)) trimDiskArtwork()
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
     private fun loadArtwork(item: MediaWrapper?, image: ImageView, fallback: View, series: Boolean = false) {
         if (item == null || artworkLoader.isShutdown) return
         val key = item.uri.toString() + if (series) "#series" else "#video"
@@ -456,9 +511,13 @@ internal class LocalLibraryBrowser(
                         else -> null
                     }
                 }
-                (sidecars(item, series) + listOfNotNull(local)).asSequence()
-                    .distinct().mapNotNull { decodeArtwork(it) }.firstOrNull()
-                    ?: extractArtwork(item)
+                val sources = (sidecars(item, series) + listOfNotNull(local)).distinct()
+                val disk = runCatching { artworkDiskFile(item, key, sources) }.getOrNull()
+                val stored = disk?.let { runCatching { readDiskArtwork(it) }.getOrNull() }
+                stored ?: (sources.asSequence().mapNotNull { decodeArtwork(it) }.firstOrNull()
+                    ?: extractArtwork(item))?.also { generated ->
+                    if (disk != null) writeDiskArtwork(disk, generated)
+                }
             }.getOrNull()
             if (!Thread.currentThread().isInterrupted) artworkHandler.post {
                 val targets = pendingArtwork.remove(key).orEmpty()
