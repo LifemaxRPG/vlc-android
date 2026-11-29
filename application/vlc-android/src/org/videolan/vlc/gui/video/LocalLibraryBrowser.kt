@@ -88,14 +88,18 @@ internal class LocalLibraryBrowser(
     private val libraryPreferences = context.getSharedPreferences("super_video_library", Context.MODE_PRIVATE)
     private var included = libraryPreferences.getStringSet("included_uris", emptySet()).orEmpty().toSet()
     private var excluded = libraryPreferences.getStringSet("excluded_uris", emptySet()).orEmpty().toSet()
-    private fun savedUris(key: String): Set<String> =
+    private val savedUriCache = mutableMapOf<String, Set<String>>()
+    private fun savedUris(key: String): Set<String> = savedUriCache.getOrPut(key) {
         libraryPreferences.getStringSet(key, emptySet()).orEmpty().toSet()
+    }
 
     private fun toggleSaved(key: String, media: MediaWrapper): Boolean {
         val uri = media.uri.toString()
         val current = savedUris(key)
         val added = uri !in current
-        libraryPreferences.edit().putStringSet(key, if (added) current + uri else current - uri).apply()
+        val updated = if (added) current + uri else current - uri
+        libraryPreferences.edit().putStringSet(key, updated).apply()
+        savedUriCache[key] = updated
         return added
     }
 
@@ -228,7 +232,14 @@ internal class LocalLibraryBrowser(
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
+    private val searchPositions = object : android.util.LruCache<String, Pair<String, Int>>(24) {}
+    private var rememberScreen: (() -> Unit)? = null
+
     private fun screen(title: String, previous: (() -> Unit)?, labels: List<String>, select: (Int) -> Unit, options: ((Int) -> Unit)? = null, posters: Boolean = false, media: List<MediaWrapper> = emptyList()) {
+        rememberScreen?.invoke()
+        rememberScreen = null
+        val screenKey = title + "|" + (media.firstOrNull()?.uri?.toString() ?: "") + "|" + labels.size
+        val restored = searchPositions.get(screenKey)
         back = previous
         list.visibility = View.VISIBLE
         rails.layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -249,6 +260,16 @@ internal class LocalLibraryBrowser(
             setTypeface(null, Typeface.BOLD); setPadding(dp(20), dp(12), dp(20), dp(12))
         })
         val visible = labels.indices.toMutableList()
+        val searchable = labels.mapIndexed { index, label ->
+            (label + " " + media.getOrNull(index)?.title.orEmpty()).lowercase(Locale.ROOT)
+        }
+        var query = restored?.first.orEmpty()
+        fun applyQuery() {
+            val terms = query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
+            visible.clear()
+            visible.addAll(searchable.indices.filter { index -> terms.all { searchable[index].contains(it) } })
+        }
+        applyQuery()
         val adapter = object : BaseAdapter() {
             override fun getCount() = visible.size
             override fun getItem(position: Int) = labels[visible[position]]
@@ -288,15 +309,12 @@ internal class LocalLibraryBrowser(
             setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
             background = surface(Color.rgb(29,31,40), 24)
             setPadding(dp(20), dp(8), dp(20), dp(8))
+            setText(query)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    val terms = s?.toString().orEmpty().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                    visible.clear()
-                    visible.addAll(labels.indices.filter { index ->
-                        terms.all { term -> labels[index].contains(term, ignoreCase = true) ||
-                            media.getOrNull(index)?.title?.contains(term, ignoreCase = true) == true }
-                    })
+                    query = s?.toString().orEmpty()
+                    applyQuery()
                     adapter.notifyDataSetChanged()
                     noMatches.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
                     if (visible.isNotEmpty()) list.setSelection(0)
@@ -305,6 +323,9 @@ internal class LocalLibraryBrowser(
             })
         })
         if (labels.isNotEmpty()) heading.addView(noMatches)
+        noMatches.visibility = if (labels.isNotEmpty() && visible.isEmpty()) View.VISIBLE else View.GONE
+        if (visible.isNotEmpty()) list.setSelection((restored?.second ?: 0).coerceIn(0, visible.lastIndex))
+        rememberScreen = { searchPositions.put(screenKey, query to list.firstVisiblePosition.coerceAtLeast(0)) }
         if (labels.isEmpty()) heading.addView(label("No videos found in this section", 16f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(24), dp(16), dp(24)) })
     }
 
@@ -702,6 +723,8 @@ internal class LocalLibraryBrowser(
     }
 
     private fun home() {
+        rememberScreen?.invoke()
+        rememberScreen = null
         back = null
         heading.removeAllViews()
         rails.removeAllViews()
