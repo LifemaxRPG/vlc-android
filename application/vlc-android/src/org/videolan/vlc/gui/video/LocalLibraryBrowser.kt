@@ -562,6 +562,37 @@ internal class LocalLibraryBrowser(
         }
     }
 
+    // Manual viewing status is library-only; never rewrite VLC's native resume position.
+    private fun viewingOverride(media: MediaWrapper): String? =
+        libraryPreferences.getString("viewing:" + media.uri.toString(), null)
+
+    private fun completed(media: MediaWrapper): Boolean = when (viewingOverride(media)) {
+        "watched" -> true
+        "unwatched" -> false
+        else -> progress(media) >= 950
+    }
+
+    private fun unwatched(media: MediaWrapper): Boolean = when (viewingOverride(media)) {
+        "watched" -> false
+        "unwatched" -> true
+        else -> media.time < 30_000L && !completed(media)
+    }
+
+    private fun editViewingStatus(media: MediaWrapper) {
+        val key = "viewing:" + media.uri.toString()
+        val values = listOf(null, "watched", "unwatched")
+        val current = values.indexOf(viewingOverride(media)).coerceAtLeast(0)
+        AlertDialog.Builder(dialog.context).setTitle("Viewing status")
+            .setSingleChoiceItems(arrayOf("Automatic (playback progress)", "Mark as watched", "Mark as unwatched"), current) { picker, index ->
+                val editor = libraryPreferences.edit()
+                val value = values[index]
+                if (value == null) editor.remove(key) else editor.putString(key, value)
+                editor.apply()
+                picker.dismiss()
+                home()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
     private fun progress(media: MediaWrapper): Int {
         val duration = media.length
         if (duration <= 0L) return 0
@@ -569,7 +600,8 @@ internal class LocalLibraryBrowser(
     }
 
     private fun unfinished(media: MediaWrapper): Boolean =
-        media.time >= 30_000L && progress(media) in 1..949
+        viewingOverride(media) == null && media.time >= 30_000L && progress(media) in 1..949 &&
+            media.uri.toString() !in savedUris("hidden_resume")
 
     // Use VLC's native playlist so completion advances without a second player.
     private fun playEpisodeQueue(entry: Entry) {
@@ -644,9 +676,9 @@ internal class LocalLibraryBrowser(
     private var movieSort = MovieSort.TITLE
     private fun matchesFilter(group: List<Entry>, filter: MovieFilter): Boolean = when (filter) {
         MovieFilter.ALL -> true
-        MovieFilter.UNWATCHED -> group.all { it.media.time < 30_000L && progress(it.media) < 950 }
+        MovieFilter.UNWATCHED -> group.all { unwatched(it.media) }
         MovieFilter.IN_PROGRESS -> group.any { unfinished(it.media) }
-        MovieFilter.COMPLETED -> group.any { progress(it.media) >= 950 }
+        MovieFilter.COMPLETED -> group.any { completed(it.media) }
     }
     private fun modified(media: MediaWrapper): Long =
         if (media.uri.scheme == "file") runCatching {
@@ -910,7 +942,7 @@ internal class LocalLibraryBrowser(
                 .thenBy { it.first().episode!!.episode })
 
     private fun episodeCompleted(versions: List<Entry>): Boolean =
-        versions.any { progress(it.media) >= 950 }
+        versions.any { completed(it.media) }
 
     private fun nextEpisode(series: List<Entry>): Entry? {
         val episodes = logicalEpisodes(series)
@@ -939,7 +971,7 @@ internal class LocalLibraryBrowser(
         if (group.isEmpty()) return
         val show = group.first().episode!!.show
         screen(show, ::allShows,
-            group.map { "E${it.episode!!.episode}. ${it.episode.title}" + if (progress(it.media) >= 950) " · Watched" else if (unfinished(it.media)) " · ${progress(it.media) / 10}% watched" else "" },
+            group.map { "E${it.episode!!.episode}. ${it.episode.title}" + if (completed(it.media)) " · Watched" else if (unfinished(it.media)) " · ${progress(it.media) / 10}% watched" else "" },
             { playEpisodeQueue(group[it]) },
             { actions(group[it].media) }, media = group.map { it.media })
         val summary = label("${numbers.size} seasons  •  ${seriesProgress(series)}", 14f, Color.LTGRAY).apply {
@@ -1178,7 +1210,15 @@ internal class LocalLibraryBrowser(
         AlertDialog.Builder(context).setTitle(media.title)
             .setItems(arrayOf("Play", "Play from start", "Play as audio", "Play from start as audio", "Classify video",
                 if (uri in savedUris("favorites")) "Remove favorite" else "Add favorite",
-                if (uri in savedUris("watchlist")) "Remove from watchlist" else "Add to watchlist")) { _, index ->
+                if (uri in savedUris("watchlist")) "Remove from watchlist" else "Add to watchlist",
+                "Viewing status",
+                if (uri in savedUris("hidden_resume")) "Show in Continue Watching" else "Hide from Continue Watching")) { _, index ->
+                if (index == 7) { editViewingStatus(media); return@setItems }
+                if (index == 8) {
+                    toggleSaved("hidden_resume", media)
+                    home()
+                    return@setItems
+                }
                 if (index in 5..6) {
                     val added = toggleSaved(if (index == 5) "favorites" else "watchlist", media)
                     Toast.makeText(context, if (added) "Added to collection" else "Removed from collection", Toast.LENGTH_SHORT).show()
