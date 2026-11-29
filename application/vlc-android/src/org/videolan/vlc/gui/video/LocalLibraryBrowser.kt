@@ -279,6 +279,9 @@ internal class LocalLibraryBrowser(
         list.adapter = adapter
         list.setOnItemClickListener { _, _, position, _ -> select(visible[position]) }
         list.setOnItemLongClickListener { _, _, position, _ -> if (options != null) { options(visible[position]); true } else false }
+        val noMatches = label("No matching videos", 16f, Color.LTGRAY).apply {
+            gravity = Gravity.CENTER; setPadding(dp(16), dp(20), dp(16), dp(20)); visibility = View.GONE
+        }
         if (labels.isNotEmpty()) heading.addView(EditText(dialog.context).apply {
             hint = "Search library"; setSingleLine(true); textSize = 16f
             setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
@@ -294,11 +297,13 @@ internal class LocalLibraryBrowser(
                             media.getOrNull(index)?.title?.contains(term, ignoreCase = true) == true }
                     })
                     adapter.notifyDataSetChanged()
-                    list.setSelection(0)
+                    noMatches.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+                    if (visible.isNotEmpty()) list.setSelection(0)
                 }
                 override fun afterTextChanged(s: Editable?) {}
             })
         })
+        if (labels.isNotEmpty()) heading.addView(noMatches)
         if (labels.isEmpty()) heading.addView(label("No videos found in this section", 16f, Color.LTGRAY).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(24), dp(16), dp(24)) })
     }
 
@@ -484,9 +489,40 @@ internal class LocalLibraryBrowser(
             .sortedBy { it.media.title.lowercase(Locale.ROOT) }
         screen("Continue watching", ::home, group.map {
             val episode = it.episode
-            if (episode == null) it.media.title else "${episode.show} · S${episode.season} E${episode.episode} · ${episode.title}"
+            if (episode == null) movieLabel(it.media) else "${episode.show} · S${episode.season} E${episode.episode} · ${episode.title}"
         }, { playEpisodeQueue(group[it]) },
             { actions(group[it].media) }, media = group.map { it.media })
+    }
+
+    // Global search includes every local version and episode, not just dashboard representatives.
+    private fun searchLibrary() {
+        val group = entries.sortedWith(compareBy<Entry> {
+            (it.episode?.show ?: movieName(it.media).title).lowercase(Locale.ROOT)
+        }.thenBy { it.episode?.season ?: -1 }.thenBy { it.episode?.episode ?: -1 }
+            .thenBy { it.media.uri.toString() })
+        screen("Search", ::home, group.map { entry ->
+            val episode = entry.episode
+            if (episode != null) "${entryLabel(entry)} · ${episode.title}"
+            else listOfNotNull(movieLabel(entry.media), movieName(entry.media).quality).joinToString(" · ")
+        }, { index ->
+            val entry = group[index]
+            if (entry.episode == null) movieDetails(entry.media, ::searchLibrary)
+            else playEpisodeQueue(entry)
+        }, { actions(group[it].media) }, posters = true, media = group.map { it.media })
+        val search = (0 until heading.childCount).map { heading.getChildAt(it) }
+            .filterIsInstance<EditText>().firstOrNull()
+        search?.apply {
+            hint = "Search movies, shows, episodes"
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, action, _ ->
+                if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                        ?.hideSoftInputFromWindow(windowToken, 0)
+                    clearFocus()
+                    true
+                } else false
+            }
+        }
     }
 
     private fun home() {
@@ -505,6 +541,8 @@ internal class LocalLibraryBrowser(
             addView(pill("Classic VLC", false) { dialog.dismiss() })
         }
         heading.addView(toolbar)
+        heading.addView(pill("⌕  Search movies & TV shows", false) { searchLibrary() },
+            LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         val scroll = ScrollView(dialog.context).apply { isFillViewport = true }
         val dashboard = LinearLayout(dialog.context).apply {
             orientation = LinearLayout.VERTICAL
@@ -578,7 +616,7 @@ internal class LocalLibraryBrowser(
     private fun navigation(videosSelected: Boolean) {
         heading.addView(LinearLayout(dialog.context).apply {
             setPadding(dp(16), dp(4), dp(16), dp(10))
-            addView(pill("TV shows", !videosSelected) { if (videosSelected) home() },
+            addView(pill("TV shows", !videosSelected) { if (videosSelected) allShows() },
                 LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
             addView(pill("Movies & videos", videosSelected) { if (!videosSelected) other() },
                 LinearLayout.LayoutParams(0, dp(44), 1f))
