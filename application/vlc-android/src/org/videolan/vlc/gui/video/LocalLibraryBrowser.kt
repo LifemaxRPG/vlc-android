@@ -206,6 +206,13 @@ internal class LocalLibraryBrowser(
             background = surface(if (selected) Color.rgb(255,156,64) else Color.rgb(29,31,40), 24)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setOnClickListener { action() }
+            minimumHeight = dp(48)
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
             isFocusable = true
             isSelected = selected
         }
@@ -281,6 +288,8 @@ internal class LocalLibraryBrowser(
                 val itemIndex = visible[position]
                 val item = media.getOrNull(itemIndex)
                 holder.title.text = getItem(position)
+                holder.optionsButton.contentDescription = "Options for " + holder.title.text
+                holder.image.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 holder.bindBadge(if (item != null && options != null && posters) movieName(item).quality else null)
                 holder.image.animate().cancel()
                 holder.image.alpha = 1f
@@ -307,6 +316,15 @@ internal class LocalLibraryBrowser(
         }
         if (labels.isNotEmpty()) heading.addView(EditText(dialog.context).apply {
             hint = "Search library"; setSingleLine(true); textSize = 16f
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { view, action, _ ->
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) false else {
+                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                        ?.hideSoftInputFromWindow(view.windowToken, 0)
+                    view.clearFocus()
+                    true
+                }
+            }
             setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
             background = surface(Color.rgb(29,31,40), 24)
             setPadding(dp(20), dp(8), dp(20), dp(8))
@@ -332,7 +350,7 @@ internal class LocalLibraryBrowser(
 
     private inner class MediaCard(val posters: Boolean, val hasOptions: Boolean, private val railWidth: Int? = null, private val landscape: Boolean = false) {
         val outer = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
-        val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        val image = ImageView(dialog.context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val fallback = label("▶", 22f, Color.rgb(255,156,64)).apply { gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val badge = label("", 11f).apply {
             setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
@@ -351,6 +369,8 @@ internal class LocalLibraryBrowser(
         val duration = label("", 12f, Color.LTGRAY).apply { setPadding(dp(8), 0, dp(8), dp(6)) }
         val optionsButton = label(if (posters) "More options  ⋯" else "⋮", if (posters) 13f else 24f).apply {
             gravity = Gravity.CENTER; contentDescription = "Playback options"
+            isFocusable = true
+            minimumHeight = dp(48)
         }
         init {
             val card = LinearLayout(dialog.context).apply {
@@ -373,7 +393,7 @@ internal class LocalLibraryBrowser(
             if (posters) title.minLines = 2
             val details = LinearLayout(dialog.context).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(duration) }
             card.addView(details, if (posters) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f))
-            if (hasOptions) card.addView(optionsButton, if (posters) LinearLayout.LayoutParams(-1, dp(40)) else LinearLayout.LayoutParams(dp(40), dp(48)))
+            if (hasOptions) card.addView(optionsButton, if (posters) LinearLayout.LayoutParams(-1, dp(48)) else LinearLayout.LayoutParams(dp(48), dp(48)))
             outer.addView(card, LinearLayout.LayoutParams(-1, -2))
             outer.tag = this
         }
