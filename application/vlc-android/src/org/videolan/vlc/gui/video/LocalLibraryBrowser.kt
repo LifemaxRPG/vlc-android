@@ -42,6 +42,40 @@ internal class LocalLibraryBrowser(
     private val libraryPreferences = context.getSharedPreferences("super_video_library", Context.MODE_PRIVATE)
     private var included = libraryPreferences.getStringSet("included_uris", emptySet()).orEmpty().toSet()
     private var excluded = libraryPreferences.getStringSet("excluded_uris", emptySet()).orEmpty().toSet()
+    private fun savedUris(key: String): Set<String> =
+        libraryPreferences.getStringSet(key, emptySet()).orEmpty().toSet()
+
+    private fun toggleSaved(key: String, media: MediaWrapper): Boolean {
+        val uri = media.uri.toString()
+        val current = savedUris(key)
+        val added = uri !in current
+        libraryPreferences.edit().putStringSet(key, if (added) current + uri else current - uri).apply()
+        return added
+    }
+
+    private fun savedCollection(key: String, previous: () -> Unit) {
+        val saved = savedUris(key)
+        val group = entries.filter { it.media.uri.toString() in saved }
+            .sortedBy { it.media.title.lowercase(Locale.ROOT) }
+        screen(if (key == "favorites") "Favorites" else "Watchlist", previous,
+            group.map { it.episode?.let { ep -> "${ep.show} · S${ep.season} E${ep.episode}" } ?: it.media.title },
+            { index ->
+                val entry = group[index]
+                if (entry.episode == null) movieDetails(entry.media) { savedCollection(key, previous) }
+                else playEpisodeQueue(entry)
+            }, { index ->
+                val entry = group[index]
+                AlertDialog.Builder(context).setTitle(entry.media.title)
+                    .setItems(arrayOf("Playback options", "Remove from collection")) { _, action ->
+                        if (action == 0) actions(entry.media)
+                        else {
+                            if (entry.media.uri.toString() in savedUris(key)) toggleSaved(key, entry.media)
+                            savedCollection(key, previous)
+                        }
+                    }.setNegativeButton("Cancel", null).show()
+            }, posters = true, media = group.map { it.media })
+    }
+
     private fun isIncluded(entry: Entry): Boolean {
         val key = entry.media.uri.toString()
         return when {
@@ -466,6 +500,14 @@ internal class LocalLibraryBrowser(
             addView(pill("Movies & videos", videosSelected) { if (!videosSelected) other() },
                 LinearLayout.LayoutParams(0, dp(44), 1f))
         }, 2)
+        heading.addView(LinearLayout(dialog.context).apply {
+            setPadding(dp(16), 0, dp(16), dp(6))
+            val previous: () -> Unit = { if (videosSelected) other() else home() }
+            addView(pill("♥ Favorites", false) { savedCollection("favorites", previous) },
+                LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+            addView(pill("＋ Watchlist", false) { savedCollection("watchlist", previous) },
+                LinearLayout.LayoutParams(0, dp(40), 1f))
+        })
         heading.addView(pill("＋ Add / manage media", false) { manageMedia(videosSelected) })
     }
 
@@ -679,6 +721,22 @@ internal class LocalLibraryBrowser(
                 addView(pill("Audio", false) { launch(false, true) }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
                 addView(pill("More", false) { actions(movie) }, LinearLayout.LayoutParams(0, dp(44), 1f))
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            addView(LinearLayout(dialog.context).apply {
+                val uri = movie.uri.toString()
+                fun savedButton(key: String, on: String, off: String): TextView {
+                    val button = pill(if (uri in savedUris(key)) on else off, uri in savedUris(key)) {}
+                    button.setOnClickListener {
+                        val selected = toggleSaved(key, movie)
+                        button.text = if (selected) on else off
+                        button.isSelected = selected
+                        button.background = surface(if (selected) Color.rgb(255,156,64) else Color.rgb(29,31,40), 24)
+                        button.setTextColor(if (selected) Color.rgb(12,13,18) else Color.WHITE)
+                    }
+                    return button
+                }
+                addView(savedButton("favorites", "♥ Favorited", "♡ Favorite"), LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+                addView(savedButton("watchlist", "✓ Watchlisted", "＋ Watchlist"), LinearLayout.LayoutParams(0, dp(40), 1f))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
             if (related.isNotEmpty()) addView(label("More from your library", 18f).apply {
                 setTypeface(null, Typeface.BOLD); setPadding(0, dp(12), 0, dp(4))
             })
@@ -788,8 +846,16 @@ internal class LocalLibraryBrowser(
     }
 
     private fun actions(media: MediaWrapper) {
+        val uri = media.uri.toString()
         AlertDialog.Builder(context).setTitle(media.title)
-            .setItems(arrayOf("Play", "Play from start", "Play as audio", "Play from start as audio", "Classify video")) { _, index ->
+            .setItems(arrayOf("Play", "Play from start", "Play as audio", "Play from start as audio", "Classify video",
+                if (uri in savedUris("favorites")) "Remove favorite" else "Add favorite",
+                if (uri in savedUris("watchlist")) "Remove from watchlist" else "Add to watchlist")) { _, index ->
+                if (index in 5..6) {
+                    val added = toggleSaved(if (index == 5) "favorites" else "watchlist", media)
+                    Toast.makeText(context, if (added) "Added to collection" else "Removed from collection", Toast.LENGTH_SHORT).show()
+                    return@setItems
+                }
                 if (index == 4) {
                     classify(media)
                     return@setItems
